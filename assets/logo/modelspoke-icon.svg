@@ -19,14 +19,13 @@
     #hub (hollow ring).
 -->
 
-<!-- Bounding-box fix (orchestrator 2026-08-26): the three -42° rotations
-     pivoted the composition into the lower-right corner, so the full-opacity
-     mark overflowed the original 64x64 box by 7.75 units at the bottom (and
-     0.5 at the right). Content bbox measured from the render:
-     x 1.0..64.5, y 11.25..71.75. Viewbox expanded to a centered square
-     (71.5x71.5, ~4-5.5 units margin); the artwork is untouched. -->
+<!-- Trail-less version (2026-11-27): the two ghost wheels (opacity 0.11
+     and 0.33) are removed; only the full-opacity wheel remains. Recentred
+     square viewBox around that wheel's core (x 16.55..64.59,
+     y 28.65..76.69 in the old -3 5.75 71.5 71.5 box): 64x64, ~8 units
+     margin each side. -->
 <svg
-   viewBox="-3 5.75 71.5 71.5"
+   viewBox="8.6 20.7 64 64"
    fill="none"
    stroke="currentColor"
    color="#836042"
@@ -65,98 +64,6 @@
   <!-- three spokes (upper-right, lower-right, left) -->
   <!-- filled tail, breaking the shell at lower-right -->
   <!-- hollow hub: a bearing, not an axle dot (thinner stroke, r 4.5) -->
-  <g
-     id="g20"
-     transform="rotate(-42,29.65855,46.414259)"
-     style="opacity:0.11">
-    <circle
-       id="bubble"
-       cx="13.561645"
-       cy="-46.413486"
-       r="21"
-       transform="rotate(119.6831)" />
-    <g
-       id="spokes"
-       transform="rotate(119.6831,32,33.85)">
-      <line
-         x1="35.299999"
-         y1="26.4"
-         x2="40.299999"
-         y2="17.700001"
-         id="line1" />
-      <line
-         x1="35.299999"
-         y1="37.599998"
-         x2="41"
-         y2="47.599998"
-         id="line2" />
-      <line
-         x1="25.5"
-         y1="32"
-         x2="15.5"
-         y2="32"
-         id="line3" />
-    </g>
-    <path
-       id="tail"
-       d="M 14.983264,40.380176 14.958931,29.316298 1.6188596,34.949459 Z"
-       fill="currentColor"
-       stroke="none" />
-    <circle
-       id="hub"
-       cx="13.561645"
-       cy="-46.413486"
-       r="4.5"
-       fill="none"
-       stroke-width="3"
-       transform="rotate(119.6831)" />
-  </g>
-  <g
-     id="g20-6"
-     transform="rotate(-42,45.002638,40.524216)"
-     style="opacity:0.33">
-    <circle
-       id="bubble-9"
-       cx="13.561645"
-       cy="-46.413486"
-       r="21"
-       transform="rotate(119.6831)" />
-    <g
-       id="spokes-3"
-       transform="rotate(119.6831,32,33.85)">
-      <line
-         x1="35.299999"
-         y1="26.4"
-         x2="40.299999"
-         y2="17.700001"
-         id="line1-7" />
-      <line
-         x1="35.299999"
-         y1="37.599998"
-         x2="41"
-         y2="47.599998"
-         id="line2-4" />
-      <line
-         x1="25.5"
-         y1="32"
-         x2="15.5"
-         y2="32"
-         id="line3-5" />
-    </g>
-    <path
-       id="tail-2"
-       d="M 14.983264,40.380176 14.958931,29.316298 1.6188596,34.949459 Z"
-       fill="currentColor"
-       stroke="none" />
-    <circle
-       id="hub-5"
-       cx="13.561645"
-       cy="-46.413486"
-       r="4.5"
-       fill="none"
-       stroke-width="3"
-       transform="rotate(119.6831)" />
-  </g>
   <g
      id="g20-7"
      transform="rotate(-42,60.346726,34.634172)">

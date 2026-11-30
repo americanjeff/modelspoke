@@ -68,4 +68,5 @@ export {
   NO_THINKING_LEVELS,
   canonicalizeFields,
   canonicalizeThinkingLevelMap,
+  collapseThinkingLevelMap,
 } from "./resolve/canonical.js";

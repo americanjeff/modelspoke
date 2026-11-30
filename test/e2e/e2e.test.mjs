@@ -24,7 +24,7 @@ const LLSWAP_BIN = process.env.E2E_LLAMA_SWAP || "llama-swap";
 
 // The e2e selectors ride on dsh's own web UI, so a dsh bump can break them
 // silently — fail loud at the boundary (filestab's same guard).
-const DSH_VERSION = "0.2.1-rc.2";
+const DSH_VERSION = "0.2.2-rc.3";
 
 // The agent loop's system prompt opens with this — the discriminator for
 // the MAIN turn's request in the fake backend's log (the session-title
@@ -182,6 +182,18 @@ ${fake("fake-text")}    capabilities:
 ${fake("fake-mini")}    capabilities:
       in: [text]
       out: [text]
+    metadata:
+      reasoning: true
+      thinkingLevelMap:
+        off: "low"
+        minimal: "low"
+        low: "low"
+      compat:
+        supportsReasoningEffort: false
+        thinkingFormat: chat-template
+        chatTemplateKwargs:
+          enable_thinking:
+            $var: thinking.enabled
 `;
 }
 
@@ -551,6 +563,8 @@ function ui(page) {
   // the FIRST row, not the one addressed.
   const row = (name) =>
     page.getByRole("button", { name: `Edit provider ${name}` }).locator("xpath=ancestor::li[1]");
+  const modelRow = (id) =>
+    page.locator("li", { has: page.getByRole("button", { name: `Remove model ${id}` }) });
   return {
     addProvider: page.getByRole("button", { name: "+ Add provider" }),
     emptyState: page.getByText("No providers yet"),
@@ -568,7 +582,7 @@ function ui(page) {
     apply: page.getByRole("button", { name: "Apply provider" }),
     cancel: page.getByRole("button", { name: "Cancel", exact: true }),
     addModel: page.getByRole("button", { name: "Add model" }),
-    modelRow: (id) => page.locator("li", { has: page.getByRole("button", { name: `Remove model ${id}` }) }),
+    modelRow: (id) => modelRow(id),
     modelIdInput: (id) => page.getByLabel(`Model wire id for ${id}`),
     removeModel: (id) => page.getByRole("button", { name: `Remove model ${id}` }),
     detail: (id) => page.getByRole("button", { name: `Show details for ${id}` }),
@@ -577,6 +591,8 @@ function ui(page) {
     maxTokens: (id) => page.getByLabel(`Max output tokens for ${id}`),
     imageInput: (id) => page.getByLabel(`Image input for ${id}`),
     reasoningEffort: (id) => page.getByLabel(`Reasoning effort for ${id}`),
+    capBadge: (id) =>
+      modelRow(id).getByRole("img", { name: /reports text-only|advertise/ }),
     defaultEffort: (id) => page.getByLabel(`Default effort for ${id}`),
     thinkRow: (id, n) => page.getByLabel(`Thinking level for ${id} (row ${n})`),
     thinkAccepted: (harness, id) => page.getByLabel(`Accepted level for ${harness} of ${id}`),
@@ -664,8 +680,24 @@ async function j1_firstProvider(root, home, page, swap) {
   eq(await u.maxTokens("fake-flagship").inputValue(), "2048", "J1: maxTokens from discovery (2048)");
   ok(await u.imageInput("fake-flagship").isChecked(), "J1: image input checked (discovery)");
   ok(await u.reasoningEffort("fake-flagship").isChecked(), "J1: reasoning effort checked (discovery)");
+  // BUG-007: the flagship carries sre:false BUT a discovered thinkingLevelMap —
+  // the map IS the advertisement (the qwen3.8 shape), so the checked effort
+  // checkbox shows NO warn badge at open.
+  eq(
+    await u.capBadge("fake-flagship").count(),
+    0,
+    "J1: map-advertised effort + advertised image → no capability badge on the flagship",
+  );
+  // The map is an implementation detail now (BUG-008 follow-up 3): hidden
+  // until the user opts into overriding it, with the runtime default map
+  // supplying the levels. The flagship's off value is omitted on the wire
+  // (omitWhenOff), so it pins to `off` and is not settable.
+  eq(await u.thinkRow("fake-flagship", 1).count(), 0, "J1: the map is hidden by default");
+  await page.getByRole("checkbox", { name: "Override the effort map for fake-flagship" }).check();
+  await until(() => u.thinkRow("fake-flagship", 1).count(), { what: "flagship map (override on)" });
   eq(await u.thinkRow("fake-flagship", 1).inputValue(), "off", "J1: think row 1 harness = off");
-  eq(await u.thinkAccepted("off", "fake-flagship").inputValue(), "low", "J1: off → low");
+  eq(await u.thinkAccepted("off", "fake-flagship").inputValue(), "off", "J1: off pins to off (omitWhenOff)");
+  ok(await u.thinkAccepted("off", "fake-flagship").isDisabled(), "J1: the pinned off value is not settable");
   eq(await u.thinkRow("fake-flagship", 2).inputValue(), "low", "J1: think row 2 harness = low");
   eq(await u.thinkAccepted("low", "fake-flagship").inputValue(), "low", "J1: low → low");
   eq(await u.thinkRow("fake-flagship", 3).inputValue(), "medium", "J1: think row 3 harness = medium");
@@ -704,6 +736,110 @@ async function j1_firstProvider(root, home, page, swap) {
     const r = webModelspokeEntry(home)?.config?.routes?.find((x) => x.name === "fake-swap");
     return r?.models?.some((m) => m.id === "fake-flagship" && m.defaultEffort === "off") === true;
   }, { timeout: 30000, what: "YAML flagship defaultEffort = off" });
+
+  // BUG-007 — the capability warn badge: fires only while a capability is
+  // ENABLED against the provider's EXPLICIT "no". fake-text declares
+  // input_modalities [text] (an explicit text-only set) and carries no
+  // compat block (effort unknown).
+  await ensureCardOpen(page, u, "fake-swap");
+  await u.detail("fake-text").click();
+  await until(() => u.imageInput("fake-text").count(), { what: "fake-text detail" });
+  eq(await u.capBadge("fake-text").count(), 0, "J1: no badge while the capability is unchecked");
+  await u.imageInput("fake-text").check();
+  await until(() => u.capBadge("fake-text").count(), { what: "the image badge on an explicit absence" });
+  await u.imageInput("fake-text").uncheck();
+  eq(await u.capBadge("fake-text").count(), 0, "J1: the badge clears on uncheck");
+  // The UNKNOWN capability (no compat block, no map) enables silently —
+  // the override is the only capability path on a silent endpoint.
+  await u.reasoningEffort("fake-text").check();
+  eq(await u.capBadge("fake-text").count(), 0, "J1: an unknown capability enables silently (no badge)");
+  // BUG-008 item 1: the blank starter value cannot commit — Apply is
+  // gated with the inline error (the row's "" would commit as the
+  // "not supported" null).
+  await u.apply.click();
+  await until(() => page.getByText(/accepted value is not chosen/).count(), {
+    what: "the unset-value Apply gate",
+  });
+  // The accepted-value select offers the FULL pi-ai vocabulary ("off"
+// included — live metadata legitimately maps off: "off"), the explicit
+// "not supported" declaration, and the unset placeholder ("choose a
+// level…"). The deepseek-v4.1-flash bug: "off" was missing from the
+// options, so a legitimate off→off value rendered as "not supported".
+  const acceptedOptions = await u.thinkAccepted("off", "fake-text").evaluate((el) =>
+    [...el.options].map((o) => o.value),
+  );
+  eq(
+    acceptedOptions,
+    ["", "\u2205", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    "J1: the accepted-value select covers not-supported, the unset placeholder, and every level (off included)",
+  );
+  // BUG-008 item 2 (size 1): choosing one accepted value leaves a single
+  // selectable level — legal, but badged.
+  await u.thinkAccepted("off", "fake-text").selectOption("low");
+  await until(() => u.modelRow("fake-text").getByRole("img", { name: /single selectable level/ }).count(), {
+    what: "the single-selectable-level badge",
+  });
+  await u.cancel.click(); // discard; J4 reopens the card
+  await page.waitForTimeout(500);
+
+  // BUG-008 follow-up 3: an inert-values wire shape (chat-template bindings
+  // with no effort var — the qwen3.6 shape). The map is hidden by default;
+  // when the user opts in, the accepted values are PINNED to their level
+  // ("off" → off, "low" → low) and disabled — the value is never sent, so
+  // the UI must not imply that the right-hand side drives behavior.
+  await ensureCardOpen(page, u, "fake-swap");
+  await u.detail("fake-mini").click();
+  await until(() => u.defaultEffort("fake-mini").count(), { what: "fake-mini detail" });
+  eq(await u.thinkRow("fake-mini", 1).count(), 0, "J1: the inert shape's map is hidden by default");
+  await page.getByRole("checkbox", { name: "Override the effort map for fake-mini" }).check();
+  await until(() => u.thinkRow("fake-mini", 1).count(), { what: "fake-mini map (override on)" });
+  eq(await u.thinkAccepted("off", "fake-mini").inputValue(), "off", "J1: the inert off value pins to off");
+  ok(await u.thinkAccepted("off", "fake-mini").isDisabled(), "J1: the inert off value is not settable");
+  eq(await u.thinkAccepted("low", "fake-mini").inputValue(), "low", "J1: the inert low value pins to low");
+  ok(await u.thinkAccepted("low", "fake-mini").isDisabled(), "J1: the inert low value is not settable");
+  // The offered-set collapse (BUG-008 follow-up 4): the runtime default
+  // map's duplicate-behavior level (minimal → low, a duplicate of the low
+  // level's behavior) is collapsed out of the editor's initial seed — the
+  // seed offers off + low only, and the Default-effort select is
+  // constrained to that same set.
+  eq(await u.thinkRow("fake-mini", 3).count(), 0, "J1: the duplicate minimal row is collapsed out of the seed");
+  const miniEffortLevels = await u.defaultEffort("fake-mini").evaluate((el) =>
+    [...el.options].map((o) => o.value),
+  );
+  eq(
+    miniEffortLevels,
+    ["", "off", "low"],
+    "J1: the mini's Default-effort select is constrained to the collapsed offered set",
+  );
+  await u.cancel.click(); // the override opt-in dirtied the card — discard
+  await page.waitForTimeout(500);
+
+  // BUG-008 item 4: the flagship's Default-effort select offers exactly the
+  // OFFERED levels (the map's chosen keys — off/low/medium/xhigh), not the
+  // full vocabulary; high/minimal/max would silently clamp at dispatch.
+  await ensureCardOpen(page, u, "fake-swap");
+  await u.detail("fake-flagship").click();
+  await until(() => u.defaultEffort("fake-flagship").count(), { what: "flagship detail (select)" });
+  const effortLevels = await u.defaultEffort("fake-flagship").evaluate((el) =>
+    [...el.options].map((o) => o.value),
+  );
+  eq(
+    effortLevels,
+    ["", "off", "low", "medium", "xhigh"],
+    "J1: the Default-effort select is constrained to the offered levels",
+  );
+  // BUG-008 item 3: adding a map key the provider does not advertise
+  // (high — the fixture declares it null) badges the checkbox.
+  await page.getByRole("button", { name: "Add a thinking level row for fake-flagship" }).click();
+  await until(() => u.thinkRow("fake-flagship", 5).count(), { what: "the added map row" });
+  await u.thinkRow("fake-flagship", 5).selectOption("high");
+  await u.thinkAccepted("high", "fake-flagship").selectOption("high");
+  await until(
+    () => u.modelRow("fake-flagship").getByRole("img", { name: /does not advertise/ }).count(),
+    { what: "the beyond-advertised badge" },
+  );
+  await u.cancel.click(); // discard the draft
+  await page.waitForTimeout(500);
 }
 
 /**
@@ -863,7 +999,8 @@ async function j4_curation(home, page) {
   // Commit rewrites the entry as the EFFECTIVE (committed ∪ discovered)
   // snapshot (client.tsx effectiveBaselineOf); the $var compat block is never copied from discovery.
   eq(entry.maxTokens, 2048, "J4: the effective maxTokens materializes into the entry (effective-snapshot commit)");
-  eq(entry.thinkingLevelMap, { off: "low", low: "low", medium: "medium", xhigh: "xhigh" }, "J4: the effective thinking map materializes");
+  // The map came from J1's override opt-in; off pins to "off" (omitWhenOff).
+  eq(entry.thinkingLevelMap, { off: "off", low: "low", medium: "medium", xhigh: "xhigh" }, "J4: the effective thinking map materializes");
   ok(entry.input?.includes("image") === true, "J4: the effective image input materializes");
   ok(!("compat" in entry), "J4: the deep $var compat block stays discovered (never copied from discovery)");
   eq(entry.defaultEffort, "off", "J4: the committed defaultEffort (off, from J1) survives the edit");

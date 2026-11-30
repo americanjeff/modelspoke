@@ -1,7 +1,7 @@
 [![npm version](https://img.shields.io/npm/v/modelspoke)](https://www.npmjs.com/package/modelspoke)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-# ![modelspoke icon](assets/logo/modelspoke-icon.png) modelspoke
+# <img src="assets/logo/modelspoke-icon-inline.svg" height="24" alt="modelspoke icon"> modelspoke
 
 English | [中文](README.zh.md)
 
@@ -26,7 +26,7 @@ Setup is easy to use and covers all the day-to-day fields (the deep template-con
 
 **Reasoning effort levels**
 
-dsh custom provider functionality doesn't afford any way to set reasoning effort. Modelspoke can discover the supported effort levels and allows customizing the map from the UI effort setting to the model supported setting.
+dsh custom provider functionality doesn't afford any way to set reasoning effort. Modelspoke can discover the supported effort levels and allows customizing the map from the UI effort setting to the model supported setting. The map is hidden by default behind an **Override effort map** checkbox — the runtime default map (discovered from the server, else the preset) supplies the levels, and checking the box reveals the editor seeded from it; rows the wire ignores are pinned to their level (`off → off`). The runtime default map is also **collapsed to the closest correspondence**: the session effort menu offers one UI level per distinct model value (the level that spells the model value, when the map carries it), so duplicate-behavior choices never appear — and the editor's seed is that same collapsed map, with the full level vocabulary still available for filling in the rest.
 
 **Image input**
 
@@ -62,20 +62,28 @@ Prerequisite: dsh **0.1.7** (verified against 0.1.7-rc.1) with the
 
 4. **Point it at your server.** Set the provider's name, its base URL, the
    *environment variable name* holding the API key (omit for keyless local
-   servers — no auth header is sent in that case), and an optional default
-   effort (`minimal` … `max`) — then commit with the card's **Apply**
-   button. The row's status dot goes green once the model fetch succeeds.
+   servers — no auth header is sent in that case) — then commit with the
+   card's **Apply** button. The row's status dot goes green once the model
+   fetch succeeds.
 
 5. **Configure per model where you want to.** Expanding a provider fetches
    its model list; each model row has a chevron that opens an editable
-   detail (context window, max output tokens, the thinking-level map,
-   nothink, image input, reasoning effort):
+   detail (context window, max output tokens, image input, reasoning
+   effort, default effort — the effort map itself sits behind the detail's
+   **Override effort map** checkbox, hidden by default):
 
    ![A model's editable detail inside the provider card](docs/screenshots/modelspoke-02-detail.png)
 
    The model list is the curation — a model is addressable by the agent
    only while it is in the list; clearing a detail field releases that
-   field back down the resolution chain.
+   field back down the resolution chain. Checking **Override effort map**
+   reveals the effort map editor, seeded from the runtime default map —
+   collapsed to the closest correspondence (one UI level per distinct
+   model value, so the session menu never offers duplicate-behavior
+   choices) — rows the wire ignores are pinned to their level and not
+   settable:
+
+   ![The effort map editor revealed by the Override effort map opt-in](docs/screenshots/modelspoke-03-override.png)
 
 ## Appendix
 

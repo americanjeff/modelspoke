@@ -156,6 +156,12 @@ Because a fully declared model's on-wire entry carries `context_length`,
 metadata resolves at tier 2 from the live endpoint alone** — which is the
 "one model definition flows to both layers" claim, verifiable with a single
 `curl -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/models`.
+The discovered map is presented **collapsed to the closest correspondence**
+(one UI level per distinct model value — the level that spells the model
+value, when the map carries it; the `off` row exempt as the off state's
+carrier), so the session effort menu offers no duplicate-behavior choices;
+the override editor still offers the full level vocabulary for filling in
+the rest.
 
 For models discovery can't see (bare servers that advertise nothing),
 write a per-model override in the Modelspoke section with the field mapping

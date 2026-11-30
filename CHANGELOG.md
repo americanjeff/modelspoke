@@ -4,6 +4,24 @@ Coarse and consumer-facing — the kind of thing a dsh user or a `./lib`
 consumer can act on. Build-internal work (tests, comments, docs) does not
 belong here.
 
+## Unreleased
+
+## 0.5.0 — 2026-11-30
+
+- **A down server no longer takes its models out of the picker** — an
+  unreachable endpoint keeps its committed entries (a full-catalog route
+  keeps its last good snapshot); the provider's real error surfaces when a
+  prompt actually dispatches.
+- **The reasoning-effort surface is honest about what the wire carries** —
+  capability warn badges fire only on enables against an explicitly
+  declared absence; the effort map is hidden behind an **Override effort
+  map** opt-in, seeded from the runtime default; values the wire ignores
+  are pinned to their level; and the runtime default map is collapsed to
+  the closest correspondence (one UI level per distinct model value), so
+  the session effort menu never offers duplicate-behavior choices.
+- The plugin's bundle page links a per-model detail document instead of
+  falling back to the README, and the package carries a refreshed logo.
+
 ## 0.4.0 — 2026-11-13
 
 - **Fixed: slow local models no longer time out after 5 minutes of

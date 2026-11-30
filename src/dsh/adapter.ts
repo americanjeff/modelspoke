@@ -133,6 +133,13 @@ export interface ModelspokeAdapterOptions {
    * deterministic placeholder text instead of sending (guard invariant).
    */
   resolveAttachments?: () => AttachmentReader | undefined;
+  /**
+   * Discovery memo TTL override in milliseconds (default
+   * {@link DISCOVERY_TTL_MS}). A test/diagnostic seam: `0` disables the memo
+   * so every operation re-fetches — how the outage-fallback tests reach a
+   * dead endpoint without waiting out the real TTL.
+   */
+  discoveryTtlMs?: number;
 }
 
 /**
@@ -156,12 +163,24 @@ export class ModelspokeAdapter extends LlmAdapter {
     string,
     { promise: Promise<DiscoveryModelInfo[]>; at: number }
   >();
+  /**
+   * The LAST GOOD discovery snapshot per route key — the outage fallback
+   * (BUG-006). A successful pass is kept indefinitely and a failed pass is
+   * served from it instead of rejecting, so the picker and the resolver keep
+   * answering while the endpoint is down; the real provider error surfaces
+   * when a dispatch actually hits the endpoint. Keyed by route identity, so
+   * entries are small and bounded by the configured route count (a deleted
+   * route's entry lingers harmlessly until overwritten).
+   */
+  private readonly lastGood = new Map<string, DiscoveryModelInfo[]>();
+  private readonly discoveryTtlMs: number;
 
   constructor(options: ModelspokeAdapterOptions) {
     super();
     this.settings = options.settings;
     this.log = options.log ?? (() => {});
     this.resolveAttachments = options.resolveAttachments;
+    this.discoveryTtlMs = options.discoveryTtlMs ?? DISCOVERY_TTL_MS;
   }
 
   private routeOf(provider: string): ModelspokeRoute {
@@ -182,24 +201,52 @@ export class ModelspokeAdapter extends LlmAdapter {
    * `/v1/models` catalog enriched by the DISCOVERY BACKEND REGISTRY scan
    * (C2) — the SAME tier-2 enrichment the channel's `discoverMetadata`
    * applies for the settings card (src/dsh/channel.ts), so the session's
-   * effort controls agree with what the card shows. A failed pass is
-   * evicted so the next call retries; a successful catalog is kept for
-   * DISCOVERY_TTL_MS, after which the next resolve re-fetches (the scan
-   * re-runs on the same cadence — its probes are cheap: at most one fetch
-   * per backend per pass, and the catalog-derived backends fetch nothing).
-   * The memoized promise outlives any single caller's signal by design.
+   * effort controls agree with what the card shows. A successful catalog is
+   * kept for the memo TTL (default {@link DISCOVERY_TTL_MS}), after which the
+   * next resolve re-fetches (the scan re-runs on the same cadence — its
+   * probes are cheap: at most one fetch per backend per pass, and the
+   * catalog-derived backends fetch nothing).
+   *
+   * Outage fallback (BUG-006): a failed pass is served from the LAST GOOD
+   * snapshot ({@link lastGood}) instead of rejecting — the picker and the
+   * resolver keep answering while the endpoint is down, and the real
+   * provider error surfaces when a dispatch actually hits it. The
+   * fallback-resolved promise stays memoized for the TTL, so the retry
+   * cadence stays bounded even during a sustained outage; only a failure
+   * with NO snapshot at all evicts the memo so the next call retries. The
+   * memoized promise outlives any single caller's signal by design.
    */
+  private discoveryKey(route: ModelspokeRoute): string {
+    return `${normalizeRouteBaseUrl(route.baseURL)}\u0000${route.apiKeyEnv ?? ""}`;
+  }
+
   private discover(route: ModelspokeRoute, signal?: AbortSignal): Promise<DiscoveryModelInfo[]> {
-    const key = `${normalizeRouteBaseUrl(route.baseURL)}\u0000${route.apiKeyEnv ?? ""}`;
+    const key = this.discoveryKey(route);
     const entry = this.discovery.get(key);
-    if (entry && Date.now() - entry.at < DISCOVERY_TTL_MS) {
+    if (entry && Date.now() - entry.at < this.discoveryTtlMs) {
       return entry.promise;
     }
     if (entry) this.discovery.delete(key); // TTL expired — re-fetch
-    const promise = this.discoverEnriched(route, signal).catch((error) => {
-      this.discovery.delete(key);
-      throw error;
-    });
+    const promise = this.discoverEnriched(route, signal).then(
+      (models) => {
+        this.lastGood.set(key, models); // the outage fallback snapshot
+        return models;
+      },
+      (error) => {
+        const last = this.lastGood.get(key);
+        if (last !== undefined) {
+          this.log(
+            `modelspoke: discovery unavailable for route "${route.name}" ` +
+              `(${error instanceof Error ? error.message : String(error)}); ` +
+              `serving the last good catalog (${last.length} model${last.length === 1 ? "" : "s"}) ` +
+              `until the endpoint answers again`,
+          );
+          return last;
+        }
+        this.discovery.delete(key);
+        throw error;
+      },
+    );
     this.discovery.set(key, { promise, at: Date.now() });
     return promise;
   }
@@ -216,8 +263,8 @@ export class ModelspokeAdapter extends LlmAdapter {
    * keeps its generic row), and its `notes` are logged under the route
    * line. No match at all — or a backend that degrades (backends are
    * fail-soft, C6; this catch is belt and braces) — keeps the generic
-   * rows. The catalog fetch itself still rejects (the caller's contract:
-   * the catalog is genuinely unavailable).
+   * rows. The raw catalog fetch itself still rejects — the LAST GOOD
+   * outage fallback lives one layer up ({@link discover}).
    */
   private async discoverEnriched(route: ModelspokeRoute, signal?: AbortSignal): Promise<DiscoveryModelInfo[]> {
     const baseUrl = normalizeRouteBaseUrl(route.baseURL);
@@ -267,8 +314,9 @@ export class ModelspokeAdapter extends LlmAdapter {
    * The full four-tier resolution for one WIRE id on one route, with the
    * caller-supplied tier-1 override (an EXPLICIT entry's own config, or
    * the FULL_CATALOG dual-shape legacy read — see {@link identify}). A
-   * discovery failure degrades (logged) to the remaining tiers — absence is
-   * never rejection; preset/default still answer.
+   * discovery failure degrades (logged): to the LAST GOOD snapshot when
+   * one exists ({@link discover}'s outage fallback), else to the remaining
+   * tiers — absence is never rejection; preset/default still answer.
    */
   private async resolveFor(
     route: ModelspokeRoute,
@@ -282,7 +330,7 @@ export class ModelspokeAdapter extends LlmAdapter {
       discovery = models.find((m) => m.id === modelId);
     } catch (error) {
       this.log(
-        `modelspoke: discovery unavailable for route "${route.name}" (${error instanceof Error ? error.message : String(error)}); resolving from override/preset/default tiers`,
+        `modelspoke: discovery unavailable for route "${route.name}" (${error instanceof Error ? error.message : String(error)}); no last good catalog — resolving from override/preset/default tiers`,
       );
     }
     const { resolved, sources, nothink } = resolveModel({
@@ -474,21 +522,43 @@ export class ModelspokeAdapter extends LlmAdapter {
 
   /**
    * Advisory catalog: the route's SERVED SET (EXPLICIT EMPTY = serve
-   * nothing: no rows and no discovery — a dead endpoint shows no models,
-   * not a catalog error) — EXPLICIT: one row per
+   * nothing: no rows and no discovery) — EXPLICIT: one row per
    * `models` entry (`info.id = entry.name` — the harness identity; an entry
    * whose wire id the endpoint does not currently serve is still offered);
    * FULL_CATALOG: one row per DISCOVERED catalog model (harness id = wire
    * id, stable). Each row resolved through the full four-tier chain on its
-   * WIRE id so it carries the source-suffix description. A discovery
-   * failure rejects (the catalog is genuinely unavailable) once discovery
-   * is due.
+   * WIRE id so it carries the source-suffix description.
+   *
+   * The picker NEVER gates on the endpoint's health (BUG-006): the user
+   * picks the route they want, and the real provider error surfaces when a
+   * prompt actually dispatches. An EXPLICIT route lists its committed
+   * entries whether or not the endpoint answers — enriched by discovery or
+   * the last good snapshot when one exists, unenriched (the resolver
+   * degrades) on a cold outage. A FULL_CATALOG route has no committed ids,
+   * so it serves discover()'s last good snapshot; only with NO snapshot at
+   * all does it still reject — dsh renders that rejection as the provider's
+   * visible failure row, which keeps the outage apparent (an empty list
+   * would filter the provider out of the picker entirely, and there are no
+   * ids to offer).
    */
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     const route = this.routeOf(provider);
     // EXPLICIT EMPTY (serve nothing): nothing to list, no discovery needed.
     if (route.models !== null && route.models.length === 0) return [];
-    const models = await this.discover(route); // rejects when the catalog is unavailable
+    let models: DiscoveryModelInfo[];
+    try {
+      models = await this.discover(route); // the last good snapshot answers an outage
+    } catch (error) {
+      if (route.models === null) throw error; // FULL_CATALOG, no snapshot: the visible failure row
+      // EXPLICIT: the committed set is the served set — list it unenriched
+      // rather than gating the picker on the endpoint's health.
+      this.log(
+        `modelspoke: discovery unavailable for route "${route.name}" ` +
+          `(${error instanceof Error ? error.message : String(error)}); ` +
+          `listing the committed entries without discovery enrichment`,
+      );
+      models = [];
+    }
     const byWire = new Map(models.map((m) => [m.id, m]));
     if (route.models === null) {
       // FULL_CATALOG: one row per DISCOVERED catalog model (harness id =
@@ -537,8 +607,9 @@ export class ModelspokeAdapter extends LlmAdapter {
    * Authoritative for one (provider, model): `model` is the entry NAME on
    * an EXPLICIT route (entry not found → NO_MODEL) and the WIRE id on a
    * FULL_CATALOG route (any id: the resolver runs even for ids discovery
-   * didn't list); a discovery failure degrades to the remaining tiers
-   * (preset/default) rather than rejecting. `info.id` equals the requested
+   * didn't list); a discovery failure degrades to the last good snapshot
+   * when one exists, else to the remaining tiers (preset/default) rather
+   * than rejecting. `info.id` equals the requested
    * `model` (the `normalizeModelInfo` contract), while the built pi-ai
    * Model carries the WIRE id (`piModel.id`) — that is what is dispatched.
    */

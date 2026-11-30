@@ -301,17 +301,27 @@ Host adapters are thin shims:
 
   - `listModels` — advisory catalog: the route's **served set** (below), each
     row resolved through the full four-tier chain on its wire id so it carries
-    the source-suffix description. A discovery failure rejects (the catalog is
-    genuinely unavailable).
+    the source-suffix description. The picker never gates on the endpoint's
+    health: the user picks the route they want, and the provider's real error
+    surfaces when a prompt actually dispatches. An EXPLICIT route lists its
+    committed entries even while the endpoint is down (unenriched on a cold
+    outage — the resolver degrades — otherwise from discovery or the last
+    good snapshot); a FULL_CATALOG route serves the last good snapshot, and
+    still rejects only when it has none — dsh renders that rejection as the
+    provider's visible failure row (an empty list would filter the provider
+    out of the picker entirely, and there are no ids to offer).
   - `resolveModel` — authoritative for one (provider, model): the entry `name`
     on an explicit route (not found → NO_MODEL), the wire id on a
     full-catalog route (any id — the resolver runs even for ids discovery
-    didn't list; a discovery failure degrades to the remaining tiers rather
-    than rejecting). `info.id` equals the requested model (the
+    didn't list; a discovery failure degrades to the last good snapshot when
+    one exists, else to the remaining tiers, rather than rejecting). `info.id`
+    equals the requested model (the
     `normalizeModelInfo` contract); the built pi-ai Model carries the wire id.
   - **Discovery runs the backend registry scan** (src/dsh/adapter.ts
-    `discoverEnriched`): each catalog pass (memoized 60s per route, evicted
-    on a failed fetch) is `fetchModels` + the same registry order the
+    `discoverEnriched`): each catalog pass (memoized 60s per route; a failed
+    fetch is served from the last good snapshot — evicted only when no
+    snapshot exists, so the next call retries) is `fetchModels` + the same
+    registry order the
     channel's `discoverMetadata` uses (src/discovery/backends.ts) — the
     probes are cheap (≤1 fetch per backend, all fail-soft, C6/C10) and a
     definitive non-match is harmless, so the adapter pays the scan on every
@@ -676,12 +686,30 @@ tokens, which resolve at runtime inside the same settings dialog.
   nothing; Cancel reverts (and collapses).
 - **Per-model detail** (the chevron) — the EDITABLE configuration surface:
   context window, max output tokens, a Capabilities group ("Image input",
-  "Reasoning effort" — OFF = the nothink sentinel), the reasoning-effort map
-  below it (harness level × model value rows, +/− buttons), and a per-model
-  Default-effort select (options = the full level vocabulary: "off" =
-  off-by-default — the dimension stays offered, the dispatch sends nothing;
-  the NO-dimension state is the "Reasoning effort" checkbox's, not a
-  default). Every untouched field is seeded from the effective
+  "Reasoning effort" — OFF = the nothink sentinel), a per-model
+  Default-effort select (options = the OFFERED set — the runtime default
+  map's chosen keys, collapsed to the closest correspondence — plus a
+  committed default naming a level the current map no longer offers, kept
+  visible for correction; "off" = off-by-default — the dimension stays
+  offered, the dispatch sends nothing; the NO-dimension state is the
+  "Reasoning effort" checkbox's, not a
+  default), and the reasoning-effort map behind the **"Override effort
+  map"** checkbox — shown only while Reasoning effort is checked, unchecked
+  unless the entry owns a map: unchecked the editor is hidden and the
+  runtime default map (discovered, else preset) supplies the levels;
+  checking reveals the editor seeded from that default (harness level ×
+  model value rows, +/− buttons) and unchecking releases the field at
+  commit (the runtime tiers keep supplying a fresh map); rows whose value
+  the wire ignores are pinned to their level and not settable. The runtime
+  default map is COLLAPSED to the closest correspondence — one harness
+  level per distinct model value (the level that spells the model value,
+  when the map carries it; else the first candidate in canonical order),
+  the `off` row exempt (the off state's carrier) — applied in both
+  override states (the unoverridden session menu / Default-effort select
+  and the editor's seed), while the user's committed map is taken verbatim
+  and the editor still offers the full vocabulary for filling in the rest.
+  Every
+  untouched field is seeded from the effective
   entry (preset shown as the seed, never committed as a preset value —
   semantic dirty tracking, phantom-free writes). Deep `compat` fields
   (thinkingFormat, `chatTemplateKwargs` `$var` blocks) stay hand-edited YAML:
@@ -803,7 +831,9 @@ it informationally).
 The `chat-template` dialect is uniform across llama-server/vLLM/sglang, so
 model-pattern presets are server-agnostic for those three. Ollama is the
 outlier (its own `think` field) — its *discovery* is in (the Ollama backend's
-curated family table supplies the effort map for known Ollama families), but
+curated family table supplies the effort map for known Ollama families —
+collapsed to the closest correspondence, so e.g. the boolean-only gemma4
+table offers only `off` + `medium` in the session menu), but
 a `server` match dimension for *presets* is deferred until Ollama support
 shows demand (v1.0 candidate).
 

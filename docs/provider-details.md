@@ -49,7 +49,11 @@ Cross-cutting verdicts (these shape the whole codebase):
    (vLLM, SGLang — identical for every model), a *silent token-budget
    conversion* (KoboldCpp), or a *boolean template gate* (llama.cpp). A static
    parser vocabulary is never a per-model level list — the "never invent" rule
-   applies to `thinkingLevelMap` for every backend except LM Studio.
+   applies to `thinkingLevelMap` for every backend except LM Studio. The
+   runtime default map (discovered, else preset) is collapsed to the closest
+   correspondence before the wire — one harness level per distinct model
+   value — so a static-vocabulary backend's duplicate-value rows never give
+   the session menu duplicate-behavior choices.
 2. **The raw jinja chat template is an HTTP commodity**: llama.cpp
    `/props.chat_template`, vLLM `/tokenizer_info`, SGLang `/server_info.chat_template`,
    KoboldCpp `/props`, TabbyAPI `/props` — five servers deliver the
@@ -279,7 +283,10 @@ so acceptance ≠ distinct behavior. A discovered map may report the capability;
 only renderer/doc evidence may report distinct levels. `src/discovery/ollama-families.ts`
 is that family table, keyed on the `parser`/`renderer` name (from the registry
 ConfigV2) — the "template in the artifact" for regime-2 families is Ollama's
-renderer, and the table must be revisited per Ollama release.
+renderer, and the table must be revisited per Ollama release. The family
+table rides the resolver's offered-set collapse before the wire, so the
+boolean-only tables' duplicate-value rows (every on-level → the same
+intensity) offer only the identity level plus `off` in the session menu.
 
 **The static surface behind the family table.** For library models the Ollama
 OCI registry (`registry.ollama.ai` — plain OCI, no HTML, no auth) is the

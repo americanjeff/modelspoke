@@ -90,7 +90,10 @@ model, not of the template).
 Walk the checklist against the excerpts. The standing items:
 
 - **Pi-level alignment** — do the harness levels offered (the
-  `thinkingLevelMap` keys) line up with what the wire actually sends?
+  `thinkingLevelMap` keys) line up with what the wire actually sends? The
+  runtime default map is collapsed to the closest correspondence (one UI
+  level per distinct model value), so duplicate-value rows in the map never
+  give the session menu duplicate-behavior choices.
 - **Degenerate forms** — an on/off-only template gets the degenerate map
   `{ "off": "low", low: "low" }` and **no** `reasoning_effort` key at all
   (the template ignores it — don't send it); an inverted `enable_thinking`

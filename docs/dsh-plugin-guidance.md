@@ -152,7 +152,12 @@ target provider.
   (`off|minimal|low|medium|high`) but **unsupported** for `xhigh`/`max`
   unless explicitly mapped; a string value = the wire spelling dispatched for
   that level. So a dsh `reasoningEfforts` map must pin undeclared levels to
-  `null` explicitly.
+  `null` explicitly. The runtime default map (discovered, else preset) is
+  **collapsed to the closest correspondence** before the wire: one harness
+  level per distinct model value (the level that spells the model value,
+  when the map carries it; the `off` row exempt), so the session effort
+  menu offers no duplicate-behavior choices; a user's committed map is
+  taken verbatim.
 - **`off` is special**: a declared `off:` with *no value* means "supported,
   send nothing" — it is translated to an **absent** `off` key in the map (any
   other level may not leave its value empty; `off` with a string value sends

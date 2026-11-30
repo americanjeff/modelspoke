@@ -132,6 +132,40 @@ describe("en identity: t('en', …) is the EXACT original client.tsx string", ()
     ["dotUnknown", undefined, "Not checked yet — expand to fetch"],
     ["dotOkDefault", undefined, "Catalog check passed"],
     ["dotErrorDefault", undefined, "Catalog check failed"],
+    // The capability warn badge's tooltip / aria text (BUG-007).
+    [
+      "capImageNotAdvertised",
+      undefined,
+      "The server reports text-only input — image input would be sent to a server that does not advertise it.",
+    ],
+    [
+      "capEffortNotAdvertised",
+      undefined,
+      "Reasoning effort is not advertised by the provider — the override is sent anyway.",
+    ],
+    // BUG-008 — the effort badge's other two findings + the Apply gates.
+    [
+      "capEffortBeyondAdvertised",
+      { keys: "high, max" },
+      "The map declares levels the provider does not advertise: high, max.",
+    ],
+    ["capEffortSingleLevel", undefined, "This map leaves a single selectable level."],
+    // The accepted-value select's unset placeholder (distinct from the
+    // explicit "not supported" declaration).
+    ["phChooseAccepted", undefined, "choose a level…"],
+    // The map-override opt-in.
+    ["overrideEffortMap", undefined, "Override effort map"],
+    ["ariaOverrideEffortMapFor", { id: "m1" }, "Override the effort map for m1"],
+    [
+      "errTlUnsetValue",
+      { id: "m1" },
+      "Effort map for m1: a level's accepted value is not chosen — pick a level or \"not supported\".",
+    ],
+    [
+      "errTlNoSelectableLevel",
+      { id: "m1" },
+      "Effort map for m1: no selectable level remains — the capability would offer nothing to pick. Give a level a value or switch the capability off.",
+    ],
     // Also pinned independently in curation.test.ts.
     ["dotOk", { countLabel: "18 models", at: "14:02" }, "18 models · last checked 14:02"],
     ["dotOk", { countLabel: "1 model", at: "09:05" }, "1 model · last checked 09:05"],
@@ -312,6 +346,27 @@ describe("zh spot-checks (best-effort; a human zh reviewer is final)", () => {
     expect(zh("preservedReasoningOff")).toBe("reasoning：关");
     expect(zh("preservedDeepFields", { keys: "mystery" })).toBe(
       "存在深层模板字段（mystery）— 请在 profile 的 `cordis.patch.yml` 中编辑",
+    );
+  });
+
+  it("zh capability warn badge (BUG-007)", () => {
+    expect(zh("capImageNotAdvertised")).toBe(
+      "服务器报告仅支持文本输入 —— 图像输入将发送到未声明该能力的服务器。",
+    );
+    expect(zh("capEffortNotAdvertised")).toBe("服务商未声明推理强度 —— 覆盖仍将发送。");
+  });
+
+  it("zh capability badge findings + Apply gates (BUG-008)", () => {
+    expect(zh("capEffortBeyondAdvertised", { keys: "high" })).toBe("映射声明了服务商未声明的级别：high。");
+    expect(zh("capEffortSingleLevel")).toBe("此映射只剩一个可选级别。");
+    expect(zh("phChooseAccepted")).toBe("选择级别…");
+    expect(zh("overrideEffortMap")).toBe("覆盖思考级别映射");
+    expect(zh("ariaOverrideEffortMapFor", { id: "m1" })).toBe("覆盖 m1 的思考级别映射");
+    expect(zh("errTlUnsetValue", { id: "m1" })).toBe(
+      "m1 的思考级别映射：有级别未选择接受值 —— 请选择级别或“不支持”。",
+    );
+    expect(zh("errTlNoSelectableLevel", { id: "m1" })).toBe(
+      "m1 的思考级别映射：没有任何可选级别 —— 该能力将无可选择。请为某个级别设置值，或关闭该能力。",
     );
   });
 });

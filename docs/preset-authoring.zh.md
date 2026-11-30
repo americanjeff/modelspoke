@@ -81,7 +81,9 @@ node scripts/preset-draft.ts <org/name | https://huggingface.co/org/name> \
 对照摘录逐项过清单。常设项：
 
 - **pi 级别对齐** — UI 提供的 harness 级别（`thinkingLevelMap` 的键）
-  与线上实际发送的内容是否对齐？
+  与线上实际发送的内容是否对齐？运行时默认映射会坍缩到最接近的对应关系
+  （每个不同模型取值只提供一个 UI 级别），所以映射里的重复取值行不会
+  让会话菜单出现重复行为的选项。
 - **退化形态** — 只有开/关的模板用退化映射 `{ "off": "low", low: "low" }`，
   且**完全不发** `reasoning_effort` 键（模板会忽略它 — 别发）；
   `enable_thinking` 极性反转（undefined = 无思考）是 `omitWhenOff` 的

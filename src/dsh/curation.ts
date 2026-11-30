@@ -65,7 +65,11 @@
  * fields.
  */
 
-import { isPlainObject } from "../resolve/canonical.js";
+import {
+  CANONICAL_LEVELS,
+  collapseThinkingLevelMap,
+  isPlainObject,
+} from "../resolve/canonical.js";
 import {
   NO_THINKING_LEVELS,
   compatForWrite,
@@ -74,7 +78,7 @@ import {
   overrideEntryMeaningful,
   stripEntryPhantoms,
 } from "../overrides.js";
-import type { ModelEntry } from "../types.js";
+import type { ModelEntry, ThinkingLevelMap } from "../types.js";
 // i18n — the status-dot detail text and the "preserved from the profile's
 // patch entry" line are USER-FACING strings, so their WORDING comes from the
 // locale bundle (./locales.js) while the CLASSIFICATION / SELECTION logic
@@ -753,6 +757,9 @@ export interface ModelConfigBaseline {
   imageInput: boolean;
   /** `compat.supportsReasoningEffort` is `true` (absent / false = unset). */
   reasoningEffort: boolean;
+  /** The committed entry carries a thinkingLevelMap: the "Override effort
+   * map" checkbox's default (checked iff the map is user-owned). */
+  mapOverride: boolean;
 }
 
 /**
@@ -794,7 +801,12 @@ function sameTokenField(a: string, b: string): boolean {
  */
 function sameTlRows(a: readonly TlRow[], b: readonly TlRow[]): boolean {
   const norm = (rows: readonly TlRow[]): Map<string, string | null> =>
-    new Map(rows.map((row) => [row.key, row.value === "" ? null : row.value]));
+    new Map(
+      rows.map((row) => [
+        row.key,
+        row.value === "" ? "" : isNotSupported(row.value) ? null : row.value,
+      ]),
+    );
   const am = norm(a);
   const bm = norm(b);
   if (am.size !== bm.size) return false;
@@ -816,7 +828,8 @@ export function modelConfigDraftDirty(draft: ModelConfigDraft): boolean {
     draft.nothink !== draft.base.nothink ||
     !sameTlRows(draft.tlRows, draft.base.tlRows) ||
     draft.imageInput !== draft.base.imageInput ||
-    draft.reasoningEffort !== draft.base.reasoningEffort
+    draft.reasoningEffort !== draft.base.reasoningEffort ||
+    draft.mapOverride !== draft.base.mapOverride
   );
 }
 
@@ -825,6 +838,397 @@ export function modelConfigDraftsDirty(
   configDrafts: Record<string, ModelConfigDraft>,
 ): boolean {
   return Object.values(configDrafts).some(modelConfigDraftDirty);
+}
+
+/**
+ * BUG-007 — whether the provider's discovery EXPLICITLY reports a
+ * capability, derived from one wire id's `discoveredCanonical` (the
+ * card's display input). Three states per capability:
+ *
+ * - `true`  — the server affirmed the capability.
+ * - `false` — the server affirmatively declared its absence (an EXPLICIT
+ *   "no" — the capability warn badge may fire when the user enables the
+ *   capability against it).
+ * - `null`  — unknown: the server advertised nothing (a bare server), so
+ *   the override is the ONLY capability path and the UI stays silent.
+ *
+ * **Image input:** `input` is explicit only when the endpoint supplied
+ * modality data — `extractInput` (src/discovery/metadata.ts) returns
+ * `undefined` for "discovered nothing" and never invents `image` — so an
+ * array WITHOUT `"image"` is the server's own declared text-only set
+ * (`false`), a missing `input` is `null`. (A literal `[]` also degrades
+ * to `null` — an empty set carries no signal.)
+ *
+ * **Reasoning effort:** the capability (the card's checkbox semantics =
+ * a reasoning-effort dimension exists) is advertised by a non-empty
+ * discovered `thinkingLevelMap` OR `compat.supportsReasoningEffort: true`;
+ * `supportsReasoningEffort: false` with NO discovered map is the explicit
+ * "no" (`false` — the qwen3.6 shape). A map present alongside
+ * `supportsReasoningEffort: false` is NOT a contradiction: the map IS the
+ * advertisement (the effort rides chatTemplateKwargs; the flag only gates
+ * the `reasoning_effort` kwarg path — the qwen3.8 shape stays quiet). The
+ * discovered `reasoning` flag (meta.llamaswap.reasoning) is deliberately
+ * NOT consulted — the card's capability semantics key on the map / sre
+ * pair alone.
+ */
+export interface CapabilityAdvertised {
+  image: boolean | null;
+  effort: boolean | null;
+}
+
+export function capabilityAdvertised(
+  discovered: Record<string, unknown> | null,
+): CapabilityAdvertised {
+  const input = discovered !== null && Array.isArray(discovered.input)
+    ? (discovered.input as readonly unknown[])
+    : undefined;
+  const image =
+    input !== undefined && input.length > 0 ? input.includes("image") : null;
+  const map =
+    discovered !== null && isPlainObject(discovered.thinkingLevelMap)
+      ? (discovered.thinkingLevelMap as Record<string, unknown>)
+      : undefined;
+  const mapAdvertises = map !== undefined && Object.keys(map).length > 0;
+  const compat =
+    discovered !== null && isPlainObject(discovered.compat)
+      ? (discovered.compat as Record<string, unknown>)
+      : undefined;
+  const sre =
+    compat !== undefined && typeof compat.supportsReasoningEffort === "boolean"
+      ? compat.supportsReasoningEffort
+      : null;
+  const effort =
+    mapAdvertises || sre === true ? true : sre === false ? false : null;
+  return { image, effort };
+}
+
+/**
+ * One map row's canonical shape (the card's `TlRow`): the harness level
+ * key and the accepted value (`""` = unset in a DRAFT; committed `null`
+ * ("not supported") also displays as `""`).
+ */
+/** One map row's canonical shape (the card's `TlRow`): the harness level
+ * key and the accepted value. A null (or empty) stored value — the
+ * "not supported" declaration — displays as {@link NOT_SUPPORTED}; a
+ * genuinely UNSET draft row (a fresh forced-choice seed) is `""`, a
+ * different state on purpose (the Apply gate refuses it).
+ */
+export const NOT_SUPPORTED = "\u2205";
+
+export function tlRowsOfMap(map: Record<string, unknown>): TlRow[] {
+  return Object.entries(map).map(([key, value]) => ({
+    key: (CANONICAL_LEVELS as readonly string[]).includes(key) ? key : "off",
+    value:
+      typeof value === "string" && value.length > 0
+        ? value
+        : NOT_SUPPORTED,
+  }));
+}
+
+/**
+ * Whether a row declares "not supported" (the null value — the level is
+ * deliberately removed from the offered set).
+ */
+export function isNotSupported(value: string): boolean {
+  return value === NOT_SUPPORTED;
+}
+
+/**
+ * Whether the map's ACCEPTED VALUES are provably inert on the wire — the
+ * BUG-008 follow-up (the "off → low reads as 'off sends low'" confusion).
+ *
+ * pi-ai emits `chat_template_kwargs` only for `thinkingFormat:
+ * "chat-template"`, and inside that branch `$var: "thinking.enabled"`
+ * resolves from the REQUESTED LEVEL (`!!reasoningEffort`), while a map
+ * value is consulted only for the OTHER `$var` bindings (e.g.
+ * `thinking.effort`). So a chat-template compat whose bindings are all
+ * `thinking.enabled` / `thinking.budget` / literals never dispatches a map
+ * value: the level KEYS alone drive behavior, and the accepted-value
+ * column is decoration that misleads.
+ *
+ * Anything else (an effort binding, a value-dispatching thinkingFormat, or
+ * no compat at all) keeps the value meaningful — there the value is the
+ * contract (qwen3.8's `reasoning_effort` kwarg, Ollama's off switch).
+ */
+export function mapValuesInert(compat: unknown): boolean {
+  if (!isPlainObject(compat)) return false;
+  const block = compat as Record<string, unknown>;
+  if (block.thinkingFormat !== "chat-template") return false;
+  const kwargs = block.chatTemplateKwargs;
+  if (!isPlainObject(kwargs) || Object.keys(kwargs as object).length === 0) return false;
+  for (const value of Object.values(kwargs as Record<string, unknown>)) {
+    if (!isPlainObject(value)) continue; // a literal
+    const variable = (value as Record<string, unknown>).$var;
+    if (typeof variable === "string" && variable !== "thinking.enabled" && variable !== "thinking.budget") {
+      return false; // an effort (or other) binding consumes the map value
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether the `off` row's accepted value is inert even on a partially-live
+ * map: pi-ai skips a value-consuming binding for the off request when it
+ * carries `omitWhenOff` (the qwen3.8 / gpt-oss shape). The off state is
+ * then expressed by the level itself (the template turns thinking off),
+ * so the stored value is decoration.
+ */
+export function offValueInert(compat: unknown): boolean {
+  if (mapValuesInert(compat)) return true;
+  if (!isPlainObject(compat)) return false;
+  const block = compat as Record<string, unknown>;
+  if (block.thinkingFormat !== "chat-template") return false;
+  const kwargs = block.chatTemplateKwargs;
+  if (!isPlainObject(kwargs)) return false;
+  for (const value of Object.values(kwargs as Record<string, unknown>)) {
+    if (!isPlainObject(value)) continue;
+    const binding = value as Record<string, unknown>;
+    const variable = binding.$var;
+    if (typeof variable !== "string" || variable === "thinking.enabled" || variable === "thinking.budget") {
+      continue;
+    }
+    if (binding.omitWhenOff !== true) return false; // off's value IS dispatched
+  }
+  return true;
+}
+
+/**
+ * Whether one row's accepted value is ignored on this wire shape (the
+ * per-row disabled/pinned rule): every row on a fully inert map, and the
+ * `off` row on an omitWhenOff map.
+ */
+export function rowValueIgnored(compat: unknown, key: string): boolean {
+  return mapValuesInert(compat) || (key === "off" && offValueInert(compat));
+}
+
+/**
+ * Pin the ignored rows' accepted values to their EFFECTIVE spelling (the
+ * level itself — `off → off`): the value carries no wire meaning there, and
+ * the identity spelling is the one a reasonable reader expects. The
+ * editor renders these rows' value select disabled, so display and commit
+ * agree. A `not supported` (null) declaration is NOT an ignored value — it
+ * is a real statement and is preserved verbatim; an unset (`""`) row is a
+ * forced choice and stays as-is.
+ */
+export function normalizeIgnoredRowValues(rows: readonly TlRow[], compat: unknown): TlRow[] {
+  if (rows.length === 0) return [...rows];
+  let changed = false;
+  const out = rows.map((row) => {
+    if (!rowValueIgnored(compat, row.key)) return row;
+    if (row.value === "" || row.value === row.key || isNotSupported(row.value)) return row;
+    changed = true;
+    return { key: row.key, value: row.key };
+  });
+  return changed ? out : [...rows];
+}
+
+/**
+ * The DEFAULT effort map a model gets when the user has not overridden it
+ * — the runtime tiers' rows (discovered map, else preset map) in the
+ * level-list shape, COLLAPSED to the offered-set correspondence (one
+ * harness level per distinct model value — the runtime tiers' map is the
+ * session menu's contract, and the editor's initial seed reads the same
+ * shape). EMPTY when no tier supplies a map (the caller then either leaves
+ * the capability off or seeds a starter as an explicit override). This is
+ * what the card displays while "Override effort map" is unchecked.
+ */
+export function defaultTlRows(
+  discovered: Record<string, unknown> | null,
+  preset: PresetBaselineFields | null,
+): TlRow[] {
+  const dMap = discovered !== null ? discovered.thinkingLevelMap : undefined;
+  if (isPlainObject(dMap) && Object.keys(dMap).length > 0) {
+    return tlRowsOfMap(collapseThinkingLevelMap(dMap as ThinkingLevelMap));
+  }
+  const pMap = preset !== null ? preset.thinkingLevelMap : undefined;
+  if (isPlainObject(pMap) && Object.keys(pMap).length > 0) {
+    return tlRowsOfMap(collapseThinkingLevelMap(pMap as ThinkingLevelMap));
+  }
+  return [];
+}
+
+/**
+ * The OFFERED harness levels of a map: the rows' keys whose accepted value
+ * is chosen (non-empty — a `""`/null value is the "not supported"
+ * declaration and removes the level from the offered set, pi-ai's
+ * `getSupportedThinkingLevels` rule). CANONICAL_LEVELS order.
+ */
+export function offeredKeysOf(rows: readonly TlRow[]): string[] {
+  const usable = new Set(
+    rows.filter((row) => row.value !== "" && !isNotSupported(row.value)).map((row) => row.key),
+  );
+  return CANONICAL_LEVELS.filter((level) => usable.has(level));
+}
+
+/**
+ * The map keys a displayed configuration declares BEYOND the provider's
+ * advertised set (BUG-008 item 3 — the badge's input). `advertised` is the
+ * DISCOVERED map's key set, or `null` when discovery declared no map (a
+ * bare server): `null` → `[]` — the only-path silence rule. A key present
+ * with a null value still counts (declaring the structure is the assertion).
+ */
+export function unadvertisedEffortKeys(
+  rows: readonly TlRow[],
+  advertised: readonly string[] | null,
+): string[] {
+  if (advertised === null) return [];
+  const set = new Set(advertised);
+  return rows.map((row) => row.key).filter((key) => !set.has(key));
+}
+
+/** The narrow preset shape the baseline fold reads (structural — keeps
+ * curation decoupled from the preset catalog module). */
+export interface PresetBaselineFields {
+  contextWindow?: unknown;
+  maxTokens?: unknown;
+  input?: unknown;
+  thinkingLevelMap?: unknown;
+  compat?: unknown;
+}
+
+/**
+ * The effective `compat` block, WHOLE-BLOCK per tier (the resolver's
+ * compat semantics: the highest tier supplying a non-empty block owns it —
+ * a committed block without `supportsReasoningEffort` does NOT let the
+ * preset's flag fill the gap at this surface). Undefined = no tier
+ * supplied one.
+ */
+export function effectiveCompat(
+  committed: Record<string, unknown> | null,
+  discovered: Record<string, unknown> | null,
+  preset: PresetBaselineFields | null,
+): Record<string, unknown> | undefined {
+  const pick = (value: unknown): Record<string, unknown> | undefined =>
+    isPlainObject(value) ? (value as Record<string, unknown>) : undefined;
+  if (committed !== null) {
+    const compat = pick(committed.compat);
+    if (compat !== undefined) return compat;
+  }
+  if (discovered !== null) {
+    const compat = pick(discovered.compat);
+    if (compat !== undefined) return compat;
+  }
+  if (preset !== null) return pick(preset.compat);
+  return undefined;
+}
+
+/**
+ * The rows CHECKING the capability seeds (BUG-008 item 6): the best
+ * available advertisement — the discovered map's rows, else the preset's,
+ * else a single starter row whose value reflects the wire shape: `off→off`
+ * when the effective compat is the chat-template+`$var`-binding shape
+ * (values provably moot — the bindings own the off polarity and the effort
+ * kwarg), else `off→""` (blank — the shape is unknown, guard (a) forces
+ * the choice). Never invents a level value for an unknown shape.
+ */
+export function seedTlRows(
+  discovered: Record<string, unknown> | null,
+  preset: PresetBaselineFields | null,
+  compat: unknown,
+): TlRow[] {
+  const dMap = discovered !== null ? discovered.thinkingLevelMap : undefined;
+  if (isPlainObject(dMap) && Object.keys(dMap).length > 0) {
+    return tlRowsOfMap(collapseThinkingLevelMap(dMap as ThinkingLevelMap));
+  }
+  const pMap = preset !== null ? preset.thinkingLevelMap : undefined;
+  if (isPlainObject(pMap) && Object.keys(pMap).length > 0) {
+    return tlRowsOfMap(collapseThinkingLevelMap(pMap as ThinkingLevelMap));
+  }
+  const compatBlock = isPlainObject(compat) ? (compat as Record<string, unknown>) : undefined;
+  const chatTemplateShape =
+    compatBlock !== undefined &&
+    compatBlock.thinkingFormat === "chat-template" &&
+    isPlainObject(compatBlock.chatTemplateKwargs) &&
+    Object.keys(compatBlock.chatTemplateKwargs as object).length > 0;
+  return [{ key: "off", value: chatTemplateShape ? "off" : "" }];
+}
+
+/**
+ * The detail's display baseline: the EFFECTIVE values across the THREE
+ * display tiers — committed ∪ discovered ∪ preset (BUG-008 item 5), per
+ * field the highest tier supplying a value wins, mirroring the resolver's
+ * order (user > discovery > preset > default). The preset rides the SAME
+ * display-only discipline as discovery: it seeds the first-edit draft (an
+ * untouched preset-sourced field reads clean) while the COMMIT merge keys
+ * on the committed baseline (the effective-snapshot commit materializes
+ * whatever the tiers currently resolve — the J4 discipline). The `none`
+ * sentinel is a committed-tier fact only (runtime tiers send maps, not
+ * the sentinel).
+ */
+export function effectiveConfigBaseline(
+  committed: Record<string, unknown> | null,
+  discovered: Record<string, unknown> | null,
+  preset: PresetBaselineFields | null,
+): ModelConfigBaseline {
+  const tokenOf = (key: "contextWindow" | "maxTokens"): string => {
+    const committedValue = committed !== null ? committed[key] : undefined;
+    if (typeof committedValue === "number") return String(committedValue);
+    const discoveredValue = discovered !== null ? discovered[key] : undefined;
+    if (typeof discoveredValue === "number") return String(discoveredValue);
+    const presetValue = preset !== null ? preset[key] : undefined;
+    return typeof presetValue === "number" ? String(presetValue) : "";
+  };
+  const cMap = committed !== null ? committed.thinkingLevelMap : undefined;
+  let nothink = false;
+  let tlRows: TlRow[] = [];
+  if (cMap === NO_THINKING_LEVELS) {
+    nothink = true;
+  } else if (isPlainObject(cMap) && Object.keys(cMap).length > 0) {
+    tlRows = tlRowsOfMap(cMap);
+  } else {
+    const dMap = discovered !== null ? discovered.thinkingLevelMap : undefined;
+    if (dMap === NO_THINKING_LEVELS) nothink = true; // defensive: discovery sends maps, not the sentinel
+    else if (isPlainObject(dMap) && Object.keys(dMap).length > 0) {
+      tlRows = tlRowsOfMap(collapseThinkingLevelMap(dMap as ThinkingLevelMap));
+    } else {
+      const pMap = preset !== null ? preset.thinkingLevelMap : undefined;
+      if (isPlainObject(pMap) && Object.keys(pMap).length > 0) {
+        tlRows = tlRowsOfMap(collapseThinkingLevelMap(pMap as ThinkingLevelMap));
+      }
+    }
+  }
+  const inputOf = (): boolean => {
+    const committedInput = committed !== null ? committed.input : undefined;
+    if (Array.isArray(committedInput))
+      return (committedInput as readonly unknown[]).includes("image");
+    const discoveredInput = discovered !== null ? discovered.input : undefined;
+    if (Array.isArray(discoveredInput))
+      return (discoveredInput as readonly unknown[]).includes("image");
+    const presetInput = preset !== null ? preset.input : undefined;
+    return Array.isArray(presetInput) && (presetInput as readonly unknown[]).includes("image");
+  };
+  const sreOf = (block: unknown): boolean | undefined => {
+    if (!isPlainObject(block)) return undefined;
+    const value = (block as Record<string, unknown>).supportsReasoningEffort;
+    return typeof value === "boolean" ? value : undefined;
+  };
+  const effortOf = (): boolean => {
+    // Per-key lenient (the established behavior): a committed block WITHOUT
+    // the flag lets discovery's flag speak, etc. The preset's flag counts
+    // only as an affirmation — `false` there is the flag's default posture,
+    // not a declaration (the preset tier's floor).
+    const committedFlag = committed !== null ? sreOf(committed.compat) : undefined;
+    if (typeof committedFlag === "boolean") return committedFlag;
+    const discoveredFlag = discovered !== null ? sreOf(discovered.compat) : undefined;
+    if (typeof discoveredFlag === "boolean") return discoveredFlag;
+    const presetFlag = preset !== null ? sreOf(preset.compat) : undefined;
+    return presetFlag === true;
+  };
+  return {
+    contextWindow: tokenOf("contextWindow"),
+    maxTokens: tokenOf("maxTokens"),
+    nothink,
+    tlRows: normalizeIgnoredRowValues(tlRows, effectiveCompat(committed, discovered, preset)),
+    imageInput: inputOf(),
+    reasoningEffort: effortOf(),
+    // The checkbox's committed default: a user-owned map exists iff the
+    // entry carries a (non-sentinel, non-empty) thinkingLevelMap.
+    mapOverride:
+      cMap !== undefined &&
+      cMap !== NO_THINKING_LEVELS &&
+      isPlainObject(cMap) &&
+      Object.keys(cMap).length > 0,
+  };
 }
 
 /**
@@ -897,11 +1301,20 @@ export function mergeModelConfig(
   else delete entry.maxTokens;
   if (draft.nothink) {
     entry.thinkingLevelMap = NO_THINKING_LEVELS;
-  } else if (draft.tlRows.length > 0) {
+  } else if (draft.mapOverride && draft.tlRows.length > 0) {
     entry.thinkingLevelMap = Object.fromEntries(
-      draft.tlRows.map((row) => [row.key, row.value === "" ? null : row.value] as [string, string | null]),
+      draft.tlRows.map(
+        (row) =>
+          [row.key, row.value === "" || isNotSupported(row.value) ? null : row.value] as [
+            string,
+            string | null,
+          ],
+      ),
     );
   } else {
+    // No override: release the field to the runtime tiers (discovery /
+    // preset / default) — the "Override effort map" checkbox's unchecked
+    // state. An existing committed map is deleted (stop overriding).
     delete entry.thinkingLevelMap;
   }
   entry.input = inputModalities(draft.imageInput);

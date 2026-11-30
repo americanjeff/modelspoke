@@ -74,6 +74,7 @@ export {
   DEFAULT_FIELDS,
   canonicalizeFields,
   canonicalizeThinkingLevelMap,
+  collapseThinkingLevelMap,
   isPlainObject,
   resolveModel,
 } from "./resolve/index.js";

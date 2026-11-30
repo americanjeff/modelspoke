@@ -54,9 +54,15 @@ import type {
   OverrideEntry,
   ResolvedModel,
   ResolutionResult,
+  ThinkingLevelMap,
 } from "../types.js";
 import { matchPreset } from "../presets/match.js";
-import { NO_THINKING_LEVELS, canonicalizeFields, isPlainObject } from "./canonical.js";
+import {
+  NO_THINKING_LEVELS,
+  canonicalizeFields,
+  collapseThinkingLevelMap,
+  isPlainObject,
+} from "./canonical.js";
 
 /** Tier-4 (default) values. */
 export const DEFAULT_FIELDS: Readonly<CanonicalModelFields> = {
@@ -176,7 +182,19 @@ export function resolveModel(input: ResolveInput): ResolutionResult {
     for (const tier of tiers) {
       const value = tier.fields[field];
       if (isNonEmpty(field, value)) {
-        (resolved as Record<CanonicalField, unknown>)[field] = value;
+        // The DEFAULT map's OFFERED-SET correspondence (the session effort
+        // menu's choices): the runtime tiers' map (discovery / preset) is
+        // presented as one harness level per distinct model value — the
+        // identity pairing preferred — so the menu never offers a bunch of
+        // different but actually same choices. The USER tier's map is the
+        // user's own declaration and is taken verbatim; the editor still
+        // offers the full canonical vocabulary, so a user may fill the
+        // dropped keys back in there. (The nothink pin below overrides
+        // either shape.)
+        (resolved as Record<CanonicalField, unknown>)[field] =
+          field === "thinkingLevelMap" && tier.source !== "user"
+            ? collapseThinkingLevelMap(value as ThinkingLevelMap)
+            : value;
         sources[field] = tier.source;
         break;
       }

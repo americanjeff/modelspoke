@@ -1,8 +1,10 @@
 /**
- * Docs screenshots for the 0.1.7 UI — the Modelspoke card on the sidebar
- * Plugins page's bundle detail, and a model's open detail inside the card's
- * provider editor. The shots ride on dsh's own web UI, so a dsh bump can
- * change them — pinned via the shared DSH_VERSION guard.
+ * Docs screenshots for the current UI — the Modelspoke card on the sidebar
+ * Plugins page's bundle detail, a model's open detail (context/maxTokens +
+ * capabilities + the "Override effort map" opt-in, the map editor hidden by
+ * default), and the map editor revealed by that opt-in (the runtime default
+ * map's rows). The shots ride on dsh's own web UI, so a dsh bump can change
+ * them — pinned via the shared DSH_VERSION guard.
  *
  * Usage: node test/e2e/shots.mjs (build modelspoke first — dist/ must exist).
  * Env: E2E_DSH, E2E_CHROME, E2E_LLSWAP_URL (a local llama-swap for a rich
@@ -66,12 +68,21 @@ async function main() {
     console.log(`live llama-swap unreachable — fake swap: ${baseUrl} (${catalog.data.length} models)`);
   }
   // The detail shot: a model with a thinkingLevelMap (rich detail:
-  // context/maxTokens + thinking rows).
+  // context/maxTokens + capabilities + the override opt-in). Prefer the
+  // qwen3.8 family — the flagship preset fills context/maxTokens and image
+  // input, so the shot shows a fully-seeded detail.
   const flagship =
-    catalog.data.find((m) => m.id === "fake-flagship")?.id ??
+    catalog.data.find((m) => /qwen3[._-]?8/.test(m.id))?.id ??
     catalog.data.find((m) => m.meta?.llamaswap?.thinkingLevelMap)?.id ??
     catalog.data[0].id;
-  console.log(`detail shot on ${flagship}`);
+  // The section shot: up to three rows — the featured model plus the other
+  // map-bearing ones (a fresh provider starts explicit-empty, so the rows
+  // exist only after the user adds them).
+  const withMaps = catalog.data
+    .filter((m) => m.meta?.llamaswap?.thinkingLevelMap)
+    .map((m) => m.id);
+  const picks = [...new Set([flagship, ...withMaps, ...catalog.data.map((m) => m.id)])].slice(0, 3);
+  console.log(`detail shot on ${flagship}; section rows: ${picks.join(", ")}`);
 
   const web = await bootDshWeb(root, home);
   console.log(`dsh web: ${web.url}`);
@@ -90,12 +101,32 @@ async function main() {
       timeout: 30000,
       what: "catalog fetch (green dot)",
     });
+    // A fresh provider starts explicit-empty — add the rows the shots show
+    // (the add-model idiom from the suite: wire id, then the name).
+    for (const id of picks) {
+      await s.page.getByRole("button", { name: "Add model" }).click();
+      const idInput = s.page.locator('input[aria-label^="Model wire id for"]').last();
+      await until(() => idInput.count(), { what: `new row id input for ${id}` });
+      await typeInput(s.page, idInput, id);
+      await s.page.keyboard.press("Enter");
+      await s.page.waitForTimeout(300);
+      const nameInput = s.page.locator('input[aria-label^="Model name for"]').last();
+      await typeInput(s.page, nameInput, id);
+      await s.page.waitForTimeout(300);
+      await until(
+        () => s.page.getByRole("button", { name: `Remove model ${id}` }).count(),
+        { what: `row ${id} present` },
+      );
+    }
     await sleep(1500);
-    // Frame the shot at the top of the settings panel rather than the
-    // provider row — the editor below is tall, and a row-anchored scroll
-    // pushes the panel top out of the pane.
+    // Frame the shot at the bundle header (the "Modelspoke" title row) —
+    // the editor below is tall, and a card-anchored scroll pushes the
+    // header out of the pane.
     await s.page.evaluate(() => {
-      document.querySelector('[data-modelspoke="card"]')?.scrollIntoView({ block: "start" });
+      const headings = [...document.querySelectorAll("h3")];
+      headings.find((h) => (h.textContent || "").trim() === "Modelspoke")?.scrollIntoView({
+        block: "start",
+      });
     });
     await sleep(500);
     const p1 = path.join(SCREENSHOT_DIR, "modelspoke-01-section.png");
@@ -104,10 +135,32 @@ async function main() {
 
     await u.detail(flagship).click();
     await until(() => u.contextWindow(flagship).count(), { what: "model detail" });
-    await sleep(1000);
+    // Frame on the detail itself: the default-effort select anchors at the
+    // viewport bottom, so fields + capabilities + the override opt-in + the
+    // default effort all fit in frame.
+    await s.page.evaluate(() => {
+      document.querySelector('select[aria-label^="Default effort for"]')?.scrollIntoView({
+        block: "end",
+      });
+    });
+    await sleep(800);
     const p2 = path.join(SCREENSHOT_DIR, "modelspoke-02-detail.png");
     await s.page.screenshot({ path: p2 });
     console.log(`shot 2 → ${p2}`);
+
+    // Shot 3: the map editor revealed by the "Override effort map" opt-in —
+    // seeded from the runtime default map (the discovered rows).
+    await s.page.getByRole("checkbox", { name: `Override the effort map for ${flagship}` }).check();
+    await until(() => u.thinkRow(flagship, 1).count(), { what: "the revealed map editor" });
+    await s.page.evaluate(() => {
+      document.querySelector('select[aria-label^="Default effort for"]')?.scrollIntoView({
+        block: "end",
+      });
+    });
+    await sleep(800);
+    const p3 = path.join(SCREENSHOT_DIR, "modelspoke-03-override.png");
+    await s.page.screenshot({ path: p3 });
+    console.log(`shot 3 → ${p3}`);
 
     console.log("done — inspect the shots before committing");
   } finally {

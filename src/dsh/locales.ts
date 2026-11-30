@@ -350,6 +350,13 @@ const STRINGS = {
     en: "not supported",
     zh: "不支持",
   },
+  /** BUG-008 follow-up — the accepted-value select's disabled placeholder
+   * for an UNSET row (distinct from the explicit "not supported"
+   * declaration; the Apply gate refuses an unset row). */
+  phChooseAccepted: {
+    en: "choose a level…",
+    zh: "选择级别…",
+  },
   ariaRemoveRow: {
     en: "Remove the {level} row for {id}",
     zh: "移除 {id} 的 {level} 行",
@@ -386,9 +393,52 @@ const STRINGS = {
     en: "Capabilities",
     zh: "能力",
   },
+  /** BUG-007 — the capability warn badge's tooltip / aria text: the
+   * provider's discovery EXPLICITLY reported the capability absent and the
+   * user enabled it anyway. Only the badge carries it (no inline line). */
+  capImageNotAdvertised: {
+    en: "The server reports text-only input — image input would be sent to a server that does not advertise it.",
+    zh: "服务器报告仅支持文本输入 —— 图像输入将发送到未声明该能力的服务器。",
+  },
+  capEffortNotAdvertised: {
+    en: "Reasoning effort is not advertised by the provider — the override is sent anyway.",
+    zh: "服务商未声明推理强度 —— 覆盖仍将发送。",
+  },
+  /** BUG-008 — the capability badge for a map declaring keys beyond the
+   * provider's advertised set (item 3). */
+  capEffortBeyondAdvertised: {
+    en: "The map declares levels the provider does not advertise: {keys}.",
+    zh: "映射声明了服务商未声明的级别：{keys}。",
+  },
+  /** BUG-008 — the capability badge for a map whose offered set is a single
+   * level (item 2's size-1 tier). */
+  capEffortSingleLevel: {
+    en: "This map leaves a single selectable level.",
+    zh: "此映射只剩一个可选级别。",
+  },
+  /** BUG-008 — Apply gate (item 1): a draft map row's value is blank. */
+  errTlUnsetValue: {
+    en: "Effort map for {id}: a level's accepted value is not chosen — pick a level or \"not supported\".",
+    zh: "{id} 的思考级别映射：有级别未选择接受值 —— 请选择级别或“不支持”。",
+  },
+  /** BUG-008 — Apply gate (item 2, size 0): the committed map would offer
+   * no selectable level. */
+  errTlNoSelectableLevel: {
+    en: "Effort map for {id}: no selectable level remains — the capability would offer nothing to pick. Give a level a value or switch the capability off.",
+    zh: "{id} 的思考级别映射：没有任何可选级别 —— 该能力将无可选择。请为某个级别设置值，或关闭该能力。",
+  },
   harnessColumn: {
     en: "Harness",
     zh: "Harness",
+  },
+  /** The map-override opt-in (the editor is hidden until checked). */
+  overrideEffortMap: {
+    en: "Override effort map",
+    zh: "覆盖思考级别映射",
+  },
+  ariaOverrideEffortMapFor: {
+    en: "Override the effort map for {id}",
+    zh: "覆盖 {id} 的思考级别映射",
   },
   modelColumn: {
     en: "Model",

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  CANONICAL_LEVELS,
   canonicalizeThinkingLevelMap,
+  collapseThinkingLevelMap,
   DEFAULT_FIELDS,
   extractThinkingLevelMap,
   resolveModel,
@@ -196,6 +198,165 @@ describe("conservative guard (qwen3.8 preset vocabulary)", () => {
     expect(levels).toEqual(["low", "medium", "off", "xhigh"]);
     expect(levels).not.toContain("high");
     expect(levels).not.toContain("max");
+  });
+});
+
+/**
+ * The DEFAULT map's OFFERED-SET correspondence (the session effort menu's
+ * choices): one harness level per distinct model value — the identity
+ * pairing (the harness level that spells the model value) preferred, else
+ * the first candidate in canonical order. The `off` row is EXEMPT (the off
+ * state's carrier — the session menu's off choice and the wire's off
+ * switch) and is the representative for its own value. Applied to the
+ * runtime tiers' map (discovery / preset) on the session path and mirrored
+ * by the card's default-map helpers; the USER tier's map is the user's own
+ * declaration and is taken verbatim.
+ */
+describe("collapseThinkingLevelMap (the default map's offered-set correspondence)", () => {
+  it("collapses the runtime tiers' duplicate-behavior levels (the llama-swap qwen3.8 shape)", () => {
+    // The live discovery shape: minimal→off duplicates the off state's
+    // behavior, medium→high duplicates high, xhigh→max duplicates max.
+    expect(
+      collapseThinkingLevelMap({
+        off: "off",
+        minimal: "off",
+        low: "low",
+        medium: "high",
+        high: "high",
+        xhigh: "max",
+        max: "max",
+      }),
+    ).toEqual({ off: "off", low: "low", high: "high", max: "max" });
+  });
+
+  it("keeps the identity pairing per distinct model value (the ollama gemma4 family table)", () => {
+    // Every effort level maps to "medium": the harness level that spells
+    // the model value is the representative; the others are duplicates.
+    expect(
+      collapseThinkingLevelMap({
+        off: "none",
+        low: "medium",
+        medium: "medium",
+        high: "medium",
+        xhigh: "medium",
+        max: "medium",
+      }),
+    ).toEqual({ off: "none", medium: "medium" });
+  });
+
+  it("keeps the off row verbatim and drops only non-identity duplicates of its value", () => {
+    // minimal→off is a non-identity duplicate of the off state's behavior
+    // (the off switch owns the "off" spelling) — it drops; the off row stays.
+    expect(collapseThinkingLevelMap({ off: "off", minimal: "off" })).toEqual({ off: "off" });
+    // A non-vocabulary off value ("none") likewise owns its value: a level
+    // mapping to "none" would duplicate the off state and drops.
+    expect(collapseThinkingLevelMap({ off: "none", minimal: "none" })).toEqual({ off: "none" });
+  });
+
+  it("keeps a value's identity level even when the off row also maps to it (the degenerate on/off preset)", () => {
+    // off→"low" + low→"low": the off row is exempt (the off state's carrier)
+    // and low is the identity pairing for "low" — both stay; only a
+    // NON-identity duplicate of "low" would drop.
+    expect(collapseThinkingLevelMap({ off: "low", low: "low" })).toEqual({ off: "low", low: "low" });
+    // ...and a third level mapping to "low" drops (a non-identity duplicate).
+    expect(collapseThinkingLevelMap({ off: "low", minimal: "low", low: "low" })).toEqual({
+      off: "low",
+      low: "low",
+    });
+  });
+
+  it("breaks a non-vocabulary tie by the first canonical candidate (deterministic)", () => {
+    // No harness level spells "think": the first candidate in canonical
+    // order is the representative.
+    expect(collapseThinkingLevelMap({ low: "think", medium: "think" })).toEqual({ low: "think" });
+  });
+
+  it("prefers a forward-compat identity key and orders the output canonically", () => {
+    expect(collapseThinkingLevelMap({ off: "off", low: "think", think: "think" })).toEqual({
+      off: "off",
+      think: "think",
+    });
+    // Canonical order: `CANONICAL_LEVELS` first, then forward-compat keys in
+    // insertion order.
+    expect(Object.keys(collapseThinkingLevelMap({ low: "low", off: "off", think: "think" }))).toEqual([
+      "off",
+      "low",
+      "think",
+    ]);
+  });
+
+  it("is a no-op over the duplicate-free shapes (the presets, LM Studio 1:1, the cloud glm table)", () => {
+    expect(
+      collapseThinkingLevelMap({ off: "low", low: "low", medium: "medium", xhigh: "xhigh" }),
+    ).toEqual({ off: "low", low: "low", medium: "medium", xhigh: "xhigh" });
+    expect(collapseThinkingLevelMap({ off: "off", low: "low", high: "high" })).toEqual({
+      off: "off",
+      low: "low",
+      high: "high",
+    });
+    expect(
+      collapseThinkingLevelMap({ off: "none", low: "low", medium: "medium", high: "high", max: "max" }),
+    ).toEqual({ off: "none", low: "low", medium: "medium", high: "high", max: "max" });
+  });
+
+  it("collapses the ollama gpt-oss family table (no off row; xhigh is the representative for 'max')", () => {
+    // off: null is dropped by the canonicalizer (the off state is unsupported
+    // for harmony), so no off row exists. max→"high" duplicates high's
+    // behavior and drops; xhigh→"max" has no identity (the map's "max" key
+    // maps to "high", not to "max") and is the first candidate — the
+    // representative for the model's strongest value.
+    expect(
+      collapseThinkingLevelMap({ low: "low", medium: "medium", high: "high", xhigh: "max", max: "high" }),
+    ).toEqual({ low: "low", medium: "medium", high: "high", xhigh: "max" });
+  });
+
+  it("passes the empty map through unchanged", () => {
+    expect(collapseThinkingLevelMap({})).toEqual({});
+  });
+
+  it("the resolver collapses the DISCOVERY/PRESET map and takes the USER map verbatim", () => {
+    // Discovery wins → collapsed (the session menu's contract).
+    const discovery = resolveModel({
+      modelId: "qwen3.8-flash-next",
+      discovery: discoveryOf({
+        reasoning: true,
+        thinkingLevelMap: {
+          off: "off",
+          minimal: "off",
+          low: "low",
+          medium: "high",
+          high: "high",
+          xhigh: "max",
+          max: "max",
+        },
+      }),
+    });
+    expect(discovery.resolved.thinkingLevelMap).toEqual({ off: "off", low: "low", high: "high", max: "max" });
+    expect(discovery.sources.thinkingLevelMap).toBe("discovery");
+
+    // The user tier wins → verbatim (the user's own declaration).
+    const user = resolveModel({
+      modelId: "qwen3.8-flash-next",
+      userOverride: {
+        thinkingLevelMap: { off: "off", minimal: "off", low: "low", high: "high" },
+      },
+    });
+    expect(user.resolved.thinkingLevelMap).toEqual({
+      off: "off",
+      minimal: "off",
+      low: "low",
+      high: "high",
+    });
+    expect(user.sources.thinkingLevelMap).toBe("user");
+
+    // The nothink pin overrides either shape.
+    const nothink = resolveModel({
+      modelId: "qwen3.8-flash-next",
+      userOverride: { thinkingLevelMap: "none" },
+    });
+    expect(nothink.resolved.thinkingLevelMap).toEqual({});
+    expect(nothink.sources.thinkingLevelMap).toBe("user");
+    expect(nothink.nothink).toBe(true);
   });
 });
 

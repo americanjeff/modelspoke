@@ -4,6 +4,7 @@ import {
   cardTopOverridesAfterReset,
   configDraftReleasesEntry,
   mergeModelConfig,
+  NOT_SUPPORTED,
   modelConfigDraftDirty,
   modelConfigDraftsDirty,
   preservedSummary,
@@ -24,6 +25,7 @@ const cd = (
     tlRows: [],
     imageInput: false,
     reasoningEffort: false,
+    mapOverride: true,
     ...base,
   };
   return { ...baseFields, ...fields, base: baseFields };
@@ -191,16 +193,51 @@ describe("mergeModelConfig (the saveOverride discipline, ported whole)", () => {
       thinkingLevelMap: "none",
       input: ["text"],
     });
-    // …and the rows write the map ("" → null):
+    // …and the rows write the map ("" → null; the explicit not-supported
+    // sentinel → null; a real level — "off" included — verbatim):
     expect(
-      mergeModelConfig(null, cd({ tlRows: [{ key: "off", value: "" }, { key: "high", value: "low" }] }), undefined, null),
-    ).toEqual({ thinkingLevelMap: { off: null, high: "low" }, input: ["text"] });
+      mergeModelConfig(
+        null,
+        cd({
+          tlRows: [
+            { key: "off", value: "" },
+            { key: "high", value: "low" },
+            { key: "medium", value: NOT_SUPPORTED },
+            { key: "minimal", value: "off" },
+          ],
+        }),
+        undefined,
+        null,
+      ),
+    ).toEqual({
+      thinkingLevelMap: { off: null, high: "low", medium: null, minimal: "off" },
+      input: ["text"],
+    });
     // …and clearing the rows of an otherwise-empty entry DROPS it (the
     // release — the only surviving content would be the text-only pin,
     // which is the default, not state):
     expect(
       mergeModelConfig(withRows, cd({ tlRows: [] }, { tlRows: [{ key: "off", value: "high" }] }), undefined, null),
     ).toBeUndefined();
+  });
+
+  it("mapOverride: unchecked releases the committed map; checked writes the rows", () => {
+    const existing = { thinkingLevelMap: { off: "low", low: "low" }, input: ["text"] };
+    // Unchecked → the field is deleted (the runtime tiers supply the map);
+    // with the map as the entry's only content the WHOLE entry releases
+    // (the text-only input pin is the default, not state).
+    expect(
+      mergeModelConfig(existing, cd({ mapOverride: false }), undefined, null),
+    ).toBeUndefined();
+    // Checked → the draft's rows are written.
+    expect(
+      mergeModelConfig(
+        existing,
+        cd({ mapOverride: true, tlRows: [{ key: "off", value: "off" }, { key: "low", value: "low" }] }),
+        undefined,
+        null,
+      ),
+    ).toEqual({ thinkingLevelMap: { off: "off", low: "low" }, input: ["text"] });
   });
 
   it("the `name` field is merged ONLY when the display-name draft is dirty (undefined = the name is not touched)", () => {

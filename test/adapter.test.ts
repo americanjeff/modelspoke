@@ -4,7 +4,10 @@
  * - listModels is the route's SERVED SET: one row per EXPLICIT entry
  *   (id = the entry NAME — the harness identity; an entry whose wire id the
  *   endpoint does not currently serve is still offered), or one row per
- *   DISCOVERED catalog model on a FULL_CATALOG route;
+ *   DISCOVERED catalog model on a FULL_CATALOG route — and the picker never
+ *   gates on the endpoint's health (BUG-006): a down server lists the
+ *   committed entries / the last good snapshot, never a rejection on an
+ *   EXPLICIT route;
  * - resolveModel takes the harness identity (entry name / wire id) and
  *   dispatches on the WIRE id (unknown entry name → UNKNOWN_MODEL; the FULL_CATALOG
  *   served set is open);
@@ -62,13 +65,24 @@ afterAll(async () => {
 });
 
 /** A modelspoke adapter over the mock route; the raw route record is the STORED form. */
-function makeAdapter(route: Record<string, unknown>): ModelspokeAdapter {
+function makeAdapter(
+  route: Record<string, unknown>,
+  opts: {
+    /** Route baseURL override (the outage tests point at a dying/dead server). */
+    baseURL?: string;
+    /** Log sink capture (the outage tests assert the fallback lines). */
+    log?: (line: string) => void;
+    /** Discovery memo TTL override (0 forces a re-fetch on every operation). */
+    discoveryTtlMs?: number;
+  } = {},
+): ModelspokeAdapter {
   const options: ModelspokeAdapterOptions = {
     settings: () => ({
-      routes: [{ name: "ms", baseURL: baseUrl, ...route }],
+      routes: [{ name: "ms", baseURL: opts.baseURL ?? baseUrl, ...route }],
       overrides: {},
     }),
-    log: () => {},
+    ...(opts.log === undefined ? {} : { log: opts.log }),
+    ...(opts.discoveryTtlMs === undefined ? {} : { discoveryTtlMs: opts.discoveryTtlMs }),
   };
   return new ModelspokeAdapter(options);
 }
@@ -114,6 +128,92 @@ describe("listModels — the served set", () => {
     const adapter = makeAdapter({ models: [FLAGSHIP] });
     const models = await adapter.listModels("ms");
     expect(models.map((m) => m.id)).toEqual(CATALOG);
+  });
+});
+
+/** A standalone `/v1/models` mock whose lifetime the test controls (the outage tests kill it). */
+async function startCatalogServer(): Promise<{ url: string; close: () => Promise<void> }> {
+  const server = http.createServer((req, res) => {
+    if (req.url === "/v1/models") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ object: "list", data: CATALOG.map((id) => ({ id, object: "model" })) }));
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "not found" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  return {
+    url,
+    close: () =>
+      new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+  };
+}
+
+describe("outage — the picker never gates on the endpoint's health (BUG-006)", () => {
+  /** A base URL that refuses connections: a catalog server that has been closed. */
+  let deadUrl = "";
+
+  beforeAll(async () => {
+    deadUrl = await startCatalogServer().then((s) => {
+      void s.close();
+      return s.url;
+    });
+  });
+
+  function makeDeadAdapter(route: Record<string, unknown>, log: string[]): ModelspokeAdapter {
+    return makeAdapter(route, { baseURL: deadUrl, log: (line) => log.push(line) });
+  }
+
+  it("EXPLICIT, cold outage: the committed entries are listed unenriched — never a rejection", async () => {
+    const log: string[] = [];
+    const adapter = makeDeadAdapter(
+      { models: [{ name: "A", id: FLAGSHIP }, { name: "G", id: GEMMA }] },
+      log,
+    );
+    const models = await adapter.listModels("ms");
+    expect(models.map((m) => m.id)).toEqual(["A", "G"]);
+    expect(models.map((m) => m.name)).toEqual(["A", "G"]);
+    expect(log.join("\n")).toContain("listing the committed entries");
+  });
+
+  it("FULL_CATALOG, cold outage: still rejects — the failure row keeps the provider visible", async () => {
+    const adapter = makeDeadAdapter({}, []);
+    await expect(adapter.listModels("ms")).rejects.toThrow(/Cannot reach server/);
+  });
+
+  it("FULL_CATALOG, warm outage: the last good snapshot keeps the catalog rows selectable", async () => {
+    const dying = await startCatalogServer();
+    const log: string[] = [];
+    const adapter = makeAdapter({}, {
+      baseURL: dying.url,
+      log: (line) => log.push(line),
+      discoveryTtlMs: 0, // every operation re-fetches — the second call meets the dead endpoint
+    });
+    const warm = await adapter.listModels("ms"); // the warm pass stores the snapshot
+    expect(warm.map((m) => m.id)).toEqual(CATALOG);
+    await dying.close();
+    const cold = await adapter.listModels("ms"); // the refetch fails; the snapshot answers
+    expect(cold.map((m) => m.id)).toEqual(CATALOG);
+    expect(log.join("\n")).toContain("serving the last good catalog");
+  });
+
+  it("EXPLICIT, warm outage: the entries stay listed and resolveModel still answers (snapshot-sourced)", async () => {
+    const dying = await startCatalogServer();
+    const log: string[] = [];
+    const adapter = makeAdapter(
+      { models: [{ name: "A", id: FLAGSHIP }] },
+      { baseURL: dying.url, log: (line) => log.push(line), discoveryTtlMs: 0 },
+    );
+    await adapter.listModels("ms"); // the warm pass stores the snapshot
+    await dying.close();
+    const models = await adapter.listModels("ms");
+    expect(models.map((m) => m.id)).toEqual(["A"]);
+    expect(log.join("\n")).toContain("serving the last good catalog");
+    expect(log.join("\n")).not.toContain("listing the committed entries");
+    const info = await adapter.resolveModel("ms", "A"); // never a discovery rejection
+    expect(info.id).toBe("A");
   });
 });
 
@@ -264,6 +364,7 @@ describe("LlmError contract", () => {
 describe("backend registry scan — the runtime tier-2 enrichment (the session agrees with the card)", () => {
   const GLM = "glm-5.3-flash:cloud";
   const KIMI = "kimi-k3:cloud";
+  const GEMMA4 = "gemma4:e4b";
 
   let ollamaServer: http.Server;
   let ollamaBaseUrl = "";
@@ -271,12 +372,14 @@ describe("backend registry scan — the runtime tier-2 enrichment (the session a
   beforeAll(async () => {
     // A live Ollama's bare `/v1/models` shape (id/object only) + the native
     // surface: a dotted /api/version and one /api/show per model — the cloud
-    // glm family (family `glm5_next`, vision, the glm family table) and an
-    // UNLISTED cloud family (thinking capability, no family-table entry).
+    // glm family (family `glm5_next`, vision, the glm family table), an
+    // UNLISTED cloud family (thinking capability, no family-table entry), and
+    // a LOCAL gemma4 (modelfile PARSER gemma4 — the boolean-only family table
+    // whose every on-level maps to "medium").
     ollamaServer = http.createServer((req, res) => {
       if (req.url === "/v1/models") {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ object: "list", data: [GLM, KIMI].map((id) => ({ id, object: "model" })) }));
+        res.end(JSON.stringify({ object: "list", data: [GLM, KIMI, GEMMA4].map((id) => ({ id, object: "model" })) }));
         return;
       }
       if (req.url === "/api/version") {
@@ -297,12 +400,20 @@ describe("backend registry scan — the runtime tier-2 enrichment (the session a
                   model_info: { "glm5_next.context_length": 1048576 },
                   modified_at: "2026-08-13T08:00:00-07:00",
                 }
-              : {
-                  capabilities: ["completion", "tools", "thinking"],
-                  details: { format: "", family: "kimi3", parameter_size: "100B", quantization_level: "FP8" },
-                  model_info: { "kimi3.context_length": 131072 },
-                  modified_at: "2026-08-13T08:00:00-07:00",
-                };
+              : model === GEMMA4
+                ? {
+                    capabilities: ["completion", "thinking", "tools"],
+                    details: { format: "", family: "llama3", parameter_size: "4B", quantization_level: "F16" },
+                    modelfile: "FROM gemma4:e4b\nPARSER gemma4\n",
+                    model_info: { "llama3.context_length": 131072 },
+                    modified_at: "2026-08-13T08:00:00-07:00",
+                  }
+                : {
+                    capabilities: ["completion", "tools", "thinking"],
+                    details: { format: "", family: "kimi3", parameter_size: "100B", quantization_level: "FP8" },
+                    model_info: { "kimi3.context_length": 131072 },
+                    modified_at: "2026-08-13T08:00:00-07:00",
+                  };
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify(show));
         });
@@ -354,6 +465,19 @@ describe("backend registry scan — the runtime tier-2 enrichment (the session a
     expect(info.reasoning).toBeUndefined(); // zero selectable levels → no dimension, no throw
     expect(info.inputModalities).toEqual(["text"]); // no vision capability
     expect(info.context?.contextWindow).toBe(131072); // the discovered context still applies
+  });
+
+  it("the gemma4 family table collapses to the identity level (the session menu offers off + medium)", async () => {
+    // The boolean-only gemma4 table maps EVERY on-level to "medium": the
+    // session menu would otherwise offer five duplicate-behavior choices.
+    // The resolver's offered-set collapse keeps the identity pairing (the
+    // harness level that spells the model value) and the off row — so the
+    // adapter reports exactly off + medium.
+    const adapter = makeOllamaAdapter({ models: [{ name: "gemma4", id: GEMMA4 }] });
+    const info = await adapter.resolveModel("ollama", "gemma4");
+    expect(info.reasoning?.efforts.map((l) => l.id)).toEqual(["off", "medium"]);
+    expect(info.reasoning?.efforts.map((l) => l.name)).toEqual(["Off", "Medium"]);
+    expect(info.reasoning?.defaultEffort).toBe("medium"); // the built-in fallback, offered
   });
 });
 

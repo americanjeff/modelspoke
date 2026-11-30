@@ -10,13 +10,27 @@ import type { ModelEntry } from "../src/types.js";
 import {
   addModelEntry,
   applyConfigDraftToEntry,
+  capabilityAdvertised,
   cardFieldsDirty,
+  effectiveCompat,
+  effectiveConfigBaseline,
+  mapValuesInert,
+  modelConfigDraftDirty,
+  NOT_SUPPORTED,
+  offValueInert,
+  offeredKeysOf,
+  rowValueIgnored,
+  seedTlRows,
+  tlRowsOfMap,
+  unadvertisedEffortKeys,
+  normalizeIgnoredRowValues,
   cardModelDirty,
   cardModelOverrides,
   cardTopOverridesAfterReset,
   catalogErrorDetail,
   catalogOkDetail,
   clockLabel,
+  defaultTlRows,
   dedupeName,
   entryListDirty,
   entryNameCollision,
@@ -46,6 +60,7 @@ const cd = (
   tlRows: [],
   imageInput: false,
   reasoningEffort: false,
+  mapOverride: true,
   base: {
     contextWindow: "",
     maxTokens: "",
@@ -53,6 +68,7 @@ const cd = (
     tlRows: [],
     imageInput: false,
     reasoningEffort: false,
+    mapOverride: true,
     ...base,
   },
   ...draft,
@@ -676,5 +692,458 @@ describe("cardTopOverridesAfterReset (the legacy top-level half: reset ids remov
 
   it("an all-reset map empties (the commit's unset path drops the key)", () => {
     expect(cardTopOverridesAfterReset({ a: { name: "A" } }, ["a"])).toEqual({});
+  });
+});
+
+describe("capabilityAdvertised (BUG-007 — the capability warn badge's verdict)", () => {
+  // The vagus qwen3.6-35b-a3b shape: the arm's llama-swap entry declares
+  // text-only input and an sre:false compat block — BOTH explicit absences.
+  const VAGUS = {
+    input: ["text"],
+    compat: { supportsReasoningEffort: false },
+  };
+
+  it("an input array without image is an EXPLICIT absence (the server's own declared set)", () => {
+    expect(capabilityAdvertised(VAGUS)).toEqual({ image: false, effort: false });
+  });
+
+  it("an input array carrying image is advertised", () => {
+    expect(capabilityAdvertised({ input: ["text", "image"] }).image).toBe(true);
+  });
+
+  it("a missing input is UNKNOWN (bare server — the override is the only path, silence)", () => {
+    expect(capabilityAdvertised({}).image).toBeNull();
+    expect(capabilityAdvertised(null).image).toBeNull();
+  });
+
+  it("a literal [] input degrades to unknown (an empty set carries no signal)", () => {
+    expect(capabilityAdvertised({ input: [] }).image).toBeNull();
+  });
+
+  it("sre:false WITH a discovered thinkingLevelMap is NOT an absence — the map is the advertisement (the qwen3.8 shape stays quiet)", () => {
+    expect(
+      capabilityAdvertised({
+        thinkingLevelMap: { off: "low", low: "low" },
+        compat: { supportsReasoningEffort: false },
+      }).effort,
+    ).toBe(true);
+  });
+
+  it("sre:true alone is advertised", () => {
+    expect(capabilityAdvertised({ compat: { supportsReasoningEffort: true } }).effort).toBe(true);
+  });
+
+  it("a compat block without an sre key is unknown (verbatim pass-through, no signal)", () => {
+    expect(capabilityAdvertised({ compat: { supportsDeveloperRole: false } }).effort).toBeNull();
+  });
+
+  it("no compat and no map is unknown", () => {
+    expect(capabilityAdvertised({}).effort).toBeNull();
+    expect(capabilityAdvertised(null).effort).toBeNull();
+  });
+
+  it("an empty thinkingLevelMap object does not advertise (no usable levels)", () => {
+    expect(
+      capabilityAdvertised({ thinkingLevelMap: {}, compat: { supportsReasoningEffort: false } }).effort,
+    ).toBe(false);
+  });
+});
+
+describe("tlRowsOfMap / offeredKeysOf (BUG-008 — the offered set)", () => {
+  it("tlRowsOfMap coerces: unknown keys → off, null values → the not-supported sentinel", () => {
+    expect(tlRowsOfMap({ off: "low", low: "low", bogus: "high", medium: null })).toEqual([
+      { key: "off", value: "low" },
+      { key: "low", value: "low" },
+      { key: "off", value: "high" },
+      { key: "medium", value: NOT_SUPPORTED },
+    ]);
+  });
+
+  it("a live off: \"off\" value round-trips (the deepseek-v4.1-flash shape)", () => {
+    expect(tlRowsOfMap({ off: "off", low: "low" })).toEqual([
+      { key: "off", value: "off" },
+      { key: "low", value: "low" },
+    ]);
+  });
+
+  it("offeredKeysOf keeps only chosen levels — unset (\"\") and not-supported excluded", () => {
+    expect(
+      offeredKeysOf([
+        { key: "low", value: "low" },
+        { key: "off", value: "off" },
+        { key: "xhigh", value: "xhigh" },
+        { key: "medium", value: "" },
+        { key: "minimal", value: NOT_SUPPORTED },
+      ]),
+    ).toEqual(["off", "low", "xhigh"]);
+    expect(offeredKeysOf([{ key: "off", value: "" }])).toEqual([]);
+    expect(offeredKeysOf([{ key: "off", value: NOT_SUPPORTED }])).toEqual([]);
+    expect(offeredKeysOf([])).toEqual([]);
+  });
+});
+
+describe("unadvertisedEffortKeys (BUG-008 item 3)", () => {
+  it("lists displayed keys beyond the advertised set", () => {
+    expect(
+      unadvertisedEffortKeys(
+        [
+          { key: "off", value: "low" },
+          { key: "low", value: "low" },
+          { key: "medium", value: "medium" },
+        ],
+        ["off", "low"],
+      ),
+    ).toEqual(["medium"]);
+  });
+
+  it("a null advertised set (no discovered map — bare server) is silent", () => {
+    expect(unadvertisedEffortKeys([{ key: "high", value: "high" }], null)).toEqual([]);
+  });
+
+  it("every advertised key is clean", () => {
+    expect(
+      unadvertisedEffortKeys(
+        [
+          { key: "off", value: "low" },
+          { key: "low", value: "low" },
+        ],
+        ["off", "low"],
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("seedTlRows (BUG-008 item 6 — the check-time seed)", () => {
+  it("the discovered map wins (un-shadowing a committed none sentinel)", () => {
+    expect(seedTlRows({ thinkingLevelMap: { off: "low", low: "low" } }, null, undefined)).toEqual([
+      { key: "off", value: "low" },
+      { key: "low", value: "low" },
+    ]);
+  });
+
+  it("the preset map is the fallback", () => {
+    expect(
+      seedTlRows(null, { thinkingLevelMap: { off: "off", low: "low", medium: "medium", xhigh: "xhigh" } }, undefined),
+    ).toEqual([
+      { key: "off", value: "off" },
+      { key: "low", value: "low" },
+      { key: "medium", value: "medium" },
+      { key: "xhigh", value: "xhigh" },
+    ]);
+  });
+
+  it("chat-template + $var bindings → the off→off starter (values provably moot)", () => {
+    expect(
+      seedTlRows(null, null, {
+        thinkingFormat: "chat-template",
+        chatTemplateKwargs: { enable_thinking: { $var: "thinking.enabled" } },
+      }),
+    ).toEqual([{ key: "off", value: "off" }]);
+  });
+
+  it("chat-template WITHOUT kwargs, or no compat at all → a blank forced choice", () => {
+    expect(seedTlRows(null, null, { thinkingFormat: "chat-template" })).toEqual([{ key: "off", value: "" }]);
+    expect(seedTlRows(null, null, undefined)).toEqual([{ key: "off", value: "" }]);
+    expect(seedTlRows(null, null, { thinkingFormat: "deepseek" })).toEqual([{ key: "off", value: "" }]);
+  });
+});
+
+describe("effectiveCompat (whole-block per tier)", () => {
+  it("the highest tier with a non-empty block owns it", () => {
+    const committed = { compat: { supportsDeveloperRole: false } };
+    const discovered = { compat: { supportsReasoningEffort: true } };
+    expect(effectiveCompat(committed, discovered, { compat: { a: 1 } })).toEqual({
+      supportsDeveloperRole: false,
+    });
+    expect(effectiveCompat(null, discovered, { compat: { a: 1 } })).toEqual({
+      supportsReasoningEffort: true,
+    });
+    expect(effectiveCompat(null, null, { compat: { a: 1 } })).toEqual({ a: 1 });
+    expect(effectiveCompat(null, null, null)).toBeUndefined();
+  });
+
+  it("an empty committed block still wins (it is the tier's answer)", () => {
+    expect(effectiveCompat({ compat: {} }, { compat: { a: 1 } }, null)).toEqual({});
+  });
+});
+
+describe("effectiveConfigBaseline (BUG-008 item 5 — the three-tier display fold)", () => {
+  const PRESET = {
+    contextWindow: 262144,
+    maxTokens: 65536,
+    input: ["text", "image"],
+    thinkingLevelMap: { off: "off", low: "low", medium: "medium", xhigh: "xhigh" },
+    compat: { supportsReasoningEffort: true, thinkingFormat: "chat-template" },
+  };
+
+  it("the preset tier fills everything discovery and the entry leave unset", () => {
+    expect(effectiveConfigBaseline(null, null, PRESET)).toEqual({
+      contextWindow: "262144",
+      maxTokens: "65536",
+      nothink: false,
+      tlRows: [
+        { key: "off", value: "off" },
+        { key: "low", value: "low" },
+        { key: "medium", value: "medium" },
+        { key: "xhigh", value: "xhigh" },
+      ],
+      imageInput: true,
+      reasoningEffort: true,
+      mapOverride: false,
+    });
+  });
+
+  it("discovery outranks the preset per field; the entry outranks both", () => {
+    const discovered = { contextWindow: 131072, input: ["text"] };
+    expect(effectiveConfigBaseline(null, discovered, PRESET).contextWindow).toBe("131072");
+    expect(effectiveConfigBaseline(null, discovered, PRESET).imageInput).toBe(false);
+    expect(effectiveConfigBaseline({ contextWindow: 4096 }, discovered, PRESET).contextWindow).toBe("4096");
+  });
+
+  it("a committed none sentinel stays OFF regardless of the runtime tiers", () => {
+    const baseline = effectiveConfigBaseline(
+      { thinkingLevelMap: "none" },
+      { thinkingLevelMap: { off: "low", low: "low" } },
+      PRESET,
+    );
+    expect(baseline.nothink).toBe(true);
+    expect(baseline.tlRows).toEqual([]);
+  });
+
+  it("discovery beats the preset for the WHOLE map (per-field tiering)", () => {
+    const discovered = { thinkingLevelMap: { off: "low" } };
+    const baseline = effectiveConfigBaseline(null, discovered, PRESET);
+    expect(baseline.tlRows).toEqual([{ key: "off", value: "low" }]);
+  });
+
+  it("the preset's sre:false does not assert absence (the flag's default posture)", () => {
+    expect(
+      effectiveConfigBaseline(null, null, { ...PRESET, compat: { supportsReasoningEffort: false } })
+        .reasoningEffort,
+    ).toBe(false);
+    expect(effectiveConfigBaseline(null, null, { ...PRESET, compat: {} }).reasoningEffort).toBe(false);
+  });
+});
+
+describe("mapValuesInert / normalizeIgnoredRowValues (BUG-008 follow-up — pinned values)", () => {
+  // The qwen3.6 shape: chat-template bindings, thinking.enabled only.
+  const QWEN36 = {
+    thinkingFormat: "chat-template",
+    chatTemplateKwargs: {
+      enable_thinking: { $var: "thinking.enabled" },
+      preserve_thinking: true,
+    },
+  };
+  // The qwen3.8 shape: an effort binding makes the values the contract.
+  const QWEN38 = {
+    thinkingFormat: "chat-template",
+    chatTemplateKwargs: {
+      enable_thinking: { $var: "thinking.enabled" },
+      reasoning_effort: { $var: "thinking.effort", omitWhenOff: true },
+    },
+  };
+
+  it("a chat-template shape with no effort binding is inert (values never dispatched)", () => {
+    expect(mapValuesInert(QWEN36)).toBe(true);
+    // A budget binding also ignores map values.
+    expect(
+      mapValuesInert({
+        thinkingFormat: "chat-template",
+        chatTemplateKwargs: { enable_thinking: { $var: "thinking.enabled" }, budget: { $var: "thinking.budget" } },
+      }),
+    ).toBe(true);
+  });
+
+  it("an effort binding keeps the two-column contract (qwen3.8)", () => {
+    expect(mapValuesInert(QWEN38)).toBe(false);
+  });
+
+  it("other thinking formats, empty kwargs, and no compat are NOT inert", () => {
+    expect(mapValuesInert({ thinkingFormat: "openai", chatTemplateKwargs: { a: 1 } })).toBe(false);
+    expect(mapValuesInert({ thinkingFormat: "chat-template", chatTemplateKwargs: {} })).toBe(false);
+    expect(mapValuesInert({ thinkingFormat: "chat-template" })).toBe(false);
+    expect(mapValuesInert(undefined)).toBe(false);
+    expect(mapValuesInert(null)).toBe(false);
+  });
+
+  it("ignored values pin to the level; not-supported and unset are preserved", () => {
+    expect(
+      normalizeIgnoredRowValues(
+        [
+          { key: "off", value: "low" },
+          { key: "low", value: "low" },
+          { key: "medium", value: NOT_SUPPORTED },
+          { key: "high", value: "" },
+        ],
+        QWEN36,
+      ),
+    ).toEqual([
+      { key: "off", value: "off" },
+      { key: "low", value: "low" },
+      { key: "medium", value: NOT_SUPPORTED },
+      { key: "high", value: "" },
+    ]);
+  });
+
+  it("an omitWhenOff map pins ONLY the off row (the qwen3.8 shape)", () => {
+    expect(
+      normalizeIgnoredRowValues(
+        [
+          { key: "off", value: "low" },
+          { key: "low", value: "low" },
+        ],
+        QWEN38,
+      ),
+    ).toEqual([
+      { key: "off", value: "off" },
+      { key: "low", value: "low" },
+    ]);
+    expect(rowValueIgnored(QWEN38, "off")).toBe(true);
+    expect(rowValueIgnored(QWEN38, "low")).toBe(false);
+    expect(rowValueIgnored(QWEN36, "low")).toBe(true);
+    expect(rowValueIgnored({ thinkingFormat: "openai" }, "off")).toBe(false);
+  });
+});
+
+describe("mapOverride + the runtime default map (BUG-008 follow-up 3)", () => {
+  it("the baseline's mapOverride mirrors the committed entry (map = true, none/sentinel = false)", () => {
+    expect(effectiveConfigBaseline({ thinkingLevelMap: { off: "low" } }, null, null).mapOverride).toBe(true);
+    expect(effectiveConfigBaseline(null, { thinkingLevelMap: { off: "low" } }, null).mapOverride).toBe(false);
+    expect(effectiveConfigBaseline({ thinkingLevelMap: "none" }, null, null).mapOverride).toBe(false);
+  });
+
+  it("the committed none sentinel still shows the runtime default (checking releases it)", () => {
+    const baseline = effectiveConfigBaseline(
+      { thinkingLevelMap: "none" },
+      { thinkingLevelMap: { off: "low", low: "low" } },
+      null,
+    );
+    expect(baseline.nothink).toBe(true);
+    expect(baseline.tlRows).toEqual([]);
+    expect(baseline.mapOverride).toBe(false);
+  });
+
+  it("defaultTlRows = discovered map, else preset map, else empty", () => {
+    expect(defaultTlRows({ thinkingLevelMap: { off: "low" } }, { thinkingLevelMap: { high: "high" } })).toEqual([
+      { key: "off", value: "low" },
+    ]);
+    expect(defaultTlRows(null, { thinkingLevelMap: { off: "off", low: "low" } })).toEqual([
+      { key: "off", value: "off" },
+      { key: "low", value: "low" },
+    ]);
+    expect(defaultTlRows(null, null)).toEqual([]);
+  });
+
+  it("a chat-template effort binding WITHOUT omitWhenOff keeps off's value live", () => {
+    const compat = {
+      thinkingFormat: "chat-template",
+      chatTemplateKwargs: { reasoning_effort: { $var: "thinking.effort" } },
+    };
+    expect(offValueInert(compat)).toBe(false);
+    expect(rowValueIgnored(compat, "off")).toBe(false);
+  });
+});
+
+/**
+ * The DEFAULT map's OFFERED-SET correspondence (the session effort menu's
+ * choices): the runtime tiers' rows are collapsed to one harness level per
+ * distinct model value (the identity pairing preferred) — the session menu
+ * then offers no duplicate-behavior choices. Applied to the default map in
+ * BOTH override states: the unoverridden display/Default-effort select and
+ * the override editor's initial seed. The COMMITTED map is the user's own
+ * declaration and is taken verbatim; the editor still offers the full
+ * canonical vocabulary, so the user may fill the dropped keys back in.
+ */
+describe("the default map's offered-set collapse (BUG-008 follow-up 4)", () => {
+  /** The LIVE llama-swap qwen3.8 shape: minimal→off duplicates the off
+   * state's behavior, medium→high duplicates high, xhigh→max duplicates max. */
+  const duplicateMap = {
+    off: "off",
+    minimal: "off",
+    low: "low",
+    medium: "high",
+    high: "high",
+    xhigh: "max",
+    max: "max",
+  };
+
+  it("defaultTlRows collapses the discovered map (the unoverridden display rows)", () => {
+    expect(defaultTlRows({ thinkingLevelMap: duplicateMap }, null)).toEqual([
+      { key: "off", value: "off" },
+      { key: "low", value: "low" },
+      { key: "high", value: "high" },
+      { key: "max", value: "max" },
+    ]);
+  });
+
+  it("defaultTlRows collapses the preset map too (the runtime default when discovery is absent)", () => {
+    expect(
+      defaultTlRows(null, { thinkingLevelMap: { off: "low", minimal: "low", low: "low" } }),
+    ).toEqual([
+      { key: "off", value: "low" },
+      { key: "low", value: "low" },
+    ]);
+  });
+
+  it("the collapsed rows shrink the offered set (the Default-effort select's contract)", () => {
+    const rows = normalizeIgnoredRowValues(
+      defaultTlRows({ thinkingLevelMap: duplicateMap }, null),
+      { thinkingFormat: "openai" },
+    );
+    expect(offeredKeysOf(rows)).toEqual(["off", "low", "high", "max"]);
+  });
+
+  it("seedTlRows collapses the runtime tiers (the editor's initial seed)", () => {
+    expect(seedTlRows({ thinkingLevelMap: duplicateMap }, null, undefined)).toEqual([
+      { key: "off", value: "off" },
+      { key: "low", value: "low" },
+      { key: "high", value: "high" },
+      { key: "max", value: "max" },
+    ]);
+  });
+
+  it("effectiveConfigBaseline collapses the runtime tiers but takes the committed map verbatim", () => {
+    // No committed map → the collapsed default rows (the display baseline
+    // and the dirty-compare base agree with the editor's seed).
+    const baseline = effectiveConfigBaseline(null, { thinkingLevelMap: duplicateMap }, null);
+    expect(baseline.tlRows).toEqual([
+      { key: "off", value: "off" },
+      { key: "low", value: "low" },
+      { key: "high", value: "high" },
+      { key: "max", value: "max" },
+    ]);
+    expect(baseline.mapOverride).toBe(false);
+    // A committed map wins verbatim — the user's own declaration (the
+    // duplicates the user wrote are the user's word).
+    const owned = effectiveConfigBaseline(
+      { thinkingLevelMap: { off: "off", minimal: "off", low: "low" } },
+      { thinkingLevelMap: duplicateMap },
+      null,
+    );
+    expect(owned.tlRows).toEqual([
+      { key: "off", value: "off" },
+      { key: "minimal", value: "off" },
+      { key: "low", value: "low" },
+    ]);
+    expect(owned.mapOverride).toBe(true);
+  });
+
+  it("the editor's untouched seed carries the SAME collapsed rows the baseline folds (display-only)", () => {
+    const compat = { thinkingFormat: "openai" };
+    const discovered = { thinkingLevelMap: duplicateMap };
+    const baseline = effectiveConfigBaseline(null, discovered, null);
+    const defRows = normalizeIgnoredRowValues(defaultTlRows(discovered, null), compat);
+    // The draft seeded from the runtime default carries the SAME collapsed
+    // rows the baseline folds — the rows part of the dirty compare reads
+    // clean (the display-only seed discipline: the seed never invents a
+    // divergent row set).
+    expect(defRows).toEqual(baseline.tlRows);
+    // The draft as a whole IS dirty: the override opt-in itself (the
+    // user checked "Override effort map" to own the map) diverges from
+    // the baseline's unchecked state — that is the committed work's
+    // contract (the Apply button enables on the opt-in, and the commit
+    // writes the seeded rows as the user's declaration).
+    const draft = cd({ tlRows: defRows, mapOverride: true }, { tlRows: baseline.tlRows, mapOverride: false });
+    expect(modelConfigDraftDirty(draft)).toBe(true);
   });
 });

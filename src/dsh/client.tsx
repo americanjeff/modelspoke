@@ -12,7 +12,7 @@
  * status dot + right-aligned Edit / Delete); Edit expands an inset card
  * carrying the provider fields (name — re-key editable: a rename writes the
  * new key at the entry's array slot and the provider's curation + per-model
- * configurations follow it — base URL, API key env, default effort) and the
+ * configurations follow it — base URL, API key env) and the
  * model list, with a [Cancel] [Apply] footer and dirty tracking (both
  * buttons disabled while the draft equals the committed snapshot, enabled
  * on any unsaved change; Apply commits through the whole-section foldedCommit
@@ -158,7 +158,20 @@ import {
   cardTopOverridesAfterReset,
   catalogErrorDetail,
   catalogOkDetail,
+  capabilityAdvertised,
   clockLabel,
+  defaultTlRows,
+  effectiveCompat,
+  effectiveConfigBaseline,
+  isNotSupported,
+  mapValuesInert,
+  normalizeIgnoredRowValues,
+  NOT_SUPPORTED,
+  offValueInert,
+  offeredKeysOf,
+  rowValueIgnored,
+  seedTlRows,
+  unadvertisedEffortKeys,
   classifyTopOverrides,
   configDraftReleasesEntry,
   dedupeName,
@@ -1081,6 +1094,19 @@ const ms = {
     height: 8,
     borderRadius: "50%",
   },
+  /** The capability warn badge (BUG-007): a bare 9px triangle in the
+   *  host's warn color — no text of its own; the explanation rides the
+   *  tooltip + the badge's aria-label. */
+  warnBadge: {
+    boxSizing: "border-box",
+    display: "inline-block",
+    flex: "none",
+    width: 0,
+    height: 0,
+    borderLeft: "5px solid transparent",
+    borderRight: "5px solid transparent",
+    borderBottom: "9px solid var(--dsw-alias-state-warn-primary)",
+  },
   /** The hover/focus tooltip plate: the dsh Tooltip primitive's own look
    *  (a tooltip-bg plate, white text, 3/7 padding, r8, 13/20),
    *  fixed-positioned below the dot so it escapes the dialog's scroll
@@ -1419,7 +1445,10 @@ function MsChevron(props: {
  * handlers — the row editor refuses duplicate keys inline).
  */
 type ConfigPatch = Partial<
-  Pick<ModelConfigDraft, "contextWindow" | "maxTokens" | "nothink" | "imageInput" | "reasoningEffort">
+  Pick<
+    ModelConfigDraft,
+    "contextWindow" | "maxTokens" | "nothink" | "imageInput" | "reasoningEffort" | "tlRows" | "mapOverride"
+  >
 >;
 
 /**
@@ -1472,6 +1501,27 @@ function ModelDetail(props: {
   /** The row's COMMITTED tier-1 entry minus the identity fields (the
    * preserved-line source; an identity-only entry preserves nothing). */
   effective: Record<string, unknown> | null;
+  /** Discovery's verdict on the IMAGE-INPUT capability for this wire id
+   * (BUG-007): true = advertised, false = explicitly reported absent (the
+   * badge may fire), null = unknown (silent). Display-only. */
+  imageAdvertised: boolean | null;
+  /** Discovery's verdict on the REASONING-EFFORT capability (BUG-007) —
+   * same semantics as `imageAdvertised`. */
+  effortAdvertised: boolean | null;
+  /** The DISCOVERED map's key set — the provider's advertised effort
+   * vocabulary (BUG-008 item 3); `null` = discovery declared no map (a
+   * bare server — the beyond-advertisement badge stays silent). */
+  advertisedEffortKeys: readonly string[] | null;
+  /** Whether this wire shape PROVABLY ignores every row's accepted value
+   * ({@link mapValuesInert} — chat-template bindings with no effort var).
+   * Those rows' value selects are pinned to the level and disabled. */
+  valuesInert: boolean;
+  /** Whether the `off` row's accepted value is ignored on an otherwise
+   * live map (omitWhenOff) — same pinned/disabled treatment for `off`. */
+  offValueIgnored: boolean;
+  /** The runtime DEFAULT map rows (discovered / preset) shown while
+   * "Override effort map" is unchecked. */
+  defaultRows: TlRow[];
   /** The row's per-model default effort (the entry field; `""` =
    * provider default). */
   defaultEffort: string;
@@ -1481,6 +1531,8 @@ function ModelDetail(props: {
   /** The Reasoning-effort capability toggle (ON = the model has a
    * reasoning-effort dimension; OFF = the nothink sentinel). */
   onReasoning: (on: boolean) => void;
+  /** The "Override effort map" checkbox (reveals the map editor). */
+  onMapOverride: (on: boolean) => void;
   onDefaultEffort: (value: string) => void;
   onTl: (index: number, field: "key" | "value", value: string) => void;
   onTlAdd: () => void;
@@ -1490,11 +1542,42 @@ function ModelDetail(props: {
   const d = props.draft ?? props.baseline;
   const disabled = props.saving || props.resetPending;
   const preserved = preservedSummary(props.locale, props.effective);
+  // The map-override model (BUG-008 follow-up 3): the map editor is hidden
+  // by default and the runtime's default map supplies the levels; the
+  // checkbox (only while the capability is ON) opts into an owned map.
+  const mapOverride = props.draft?.mapOverride ?? props.baseline.mapOverride;
+  // The rows the SESSION will effectively offer: the owned map when
+  // overridden, else the runtime default (the committed sentinel does not
+  // hide the runtime map — checking the capability releases it).
+  const displayRows = mapOverride ? props.draft?.tlRows ?? props.baseline.tlRows : props.defaultRows;
+  const nothink = props.draft?.nothink ?? props.baseline.nothink;
   // "Reasoning effort" = the model HAS a reasoning-effort dimension:
   // the effective thinkingLevelMap is non-empty (the nothink sentinel or an
   // empty map = OFF). The old verbose nothink checkbox is gone — it is this
   // capability, off.
-  const reasoningOn = !d.nothink && d.tlRows.length > 0;
+  const reasoningOn = !nothink && displayRows.length > 0;
+  // BUG-008: the offered set (the levels a session picker would serve —
+  // chosen values only) and the keys declared beyond the provider's
+  // advertised vocabulary drive the effort badge's priority chain and the
+  // Default-effort select's constraint.
+  const offered = offeredKeysOf(displayRows);
+  const unadvertised = unadvertisedEffortKeys(displayRows, props.advertisedEffortKeys);
+  const effortBadgeText =
+    props.effortAdvertised === false
+      ? t(props.locale, "capEffortNotAdvertised")
+      : unadvertised.length > 0
+        ? t(props.locale, "capEffortBeyondAdvertised", { keys: unadvertised.join(", ") })
+        : offered.length === 1
+          ? t(props.locale, "capEffortSingleLevel")
+          : null;
+  // The select's vocabulary = the OFFERED levels (what a session picker
+  // serves and the dispatch clamps to — BUG-008 item 4), plus the
+  // committed default when it names a level the current map no longer
+  // offers (visible for correction, never hidden).
+  const selectLevels =
+    props.defaultEffort !== "" && !offered.includes(props.defaultEffort)
+      ? [...offered, props.defaultEffort]
+      : offered;
   return (
     <div style={ms.modelDetail}>
       <div style={ms.modelDetailGrid}>
@@ -1533,6 +1616,12 @@ function ModelDetail(props: {
             onChange={(e) => props.onPatch({ imageInput: e.target.checked })}
           />
           <span>{t(props.locale, "imageInputLabel")}</span>
+          {/* BUG-007: the badge fires only while the capability is
+              ENABLED against an explicit server "no" — unchecked and
+              unknown render nothing. */}
+          {d.imageInput && props.imageAdvertised === false ? (
+            <WarnBadge text={t(props.locale, "capImageNotAdvertised")} />
+          ) : null}
         </label>
         <label style={ms.detailCheck}>
           <input
@@ -1543,23 +1632,62 @@ function ModelDetail(props: {
             onChange={(e) => props.onReasoning(e.target.checked)}
           />
           <span>{t(props.locale, "reasoningEffortLabel")}</span>
+          {/* BUG-007/BUG-008: the effort badge, ONE triangle whose text is
+              the severest applicable finding — enable-against-explicit-
+              absence (BUG-007), keys beyond the provider's advertised set
+              (BUG-008 item 3), or a single-selectable-level map (item 2's
+              size-1 tier). Fires only while the capability is ENABLED;
+              unchecked and unknown render nothing. */}
+          {reasoningOn && effortBadgeText !== null ? (
+            <WarnBadge text={effortBadgeText} />
+          ) : null}
         </label>
       </div>
-      {/* The reasoning-effort map (the thinkingLevelMap rows): shown
-          ONLY while the capability is ON. Two columns of drop-downs with
-          the Harness / Model headings — the Harness column is the map KEY
-          (the level the user picks, includes "off"), the Model column the
-          map VALUE (the level the model accepts) or "not supported"
-          (null). `+` after the last row adds a row, `−` at the right of
-          each row removes it. */}
+      {/* The map-override opt-in (BUG-008 follow-up 3): the effort map is
+          an implementation detail most users never need — the runtime's
+          default map (discovery / preset) works, so it is hidden until the
+          user asks to own it. The checkbox appears only while the
+          capability is ON. */}
       {reasoningOn ? (
+        <label style={ms.detailCheck}>
+          <input
+            type="checkbox"
+            checked={mapOverride}
+            disabled={disabled}
+            aria-label={t(props.locale, "ariaOverrideEffortMapFor", { id: props.id })}
+            onChange={(e) => props.onMapOverride(e.target.checked)}
+          />
+          <span>{t(props.locale, "overrideEffortMap")}</span>
+        </label>
+      ) : null}
+      {/* The reasoning-effort map (the thinkingLevelMap rows): shown ONLY
+          while the capability is ON and the user opted into overriding it.
+          Two columns of drop-downs with the Harness / Model headings — the
+          Harness column is the map KEY (the level the user picks, includes
+          "off"), the Model column the map VALUE (a pi-ai thinking level —
+          "off" included — or the explicit "not supported" null). A row
+          whose accepted value the wire shape ignores is PINNED to the
+          level itself and disabled (`off → off`: off is expressed by the
+          template, not by a value). An UNSET row sits on the disabled
+          "choose a level…" placeholder: it is a prompt, not a declaration,
+          and the Apply gate refuses it. `+` after the last row adds a row,
+          `−` at the right of each row removes it. */}
+      {reasoningOn && mapOverride ? (
         <div style={ms.detailGroup}>
           <div style={ms.mapHead} aria-hidden="true">
             <span style={ms.mapHeadCell}>{t(props.locale, "harnessColumn")}</span>
             <span style={ms.mapHeadCell}>{t(props.locale, "modelColumn")}</span>
             <span style={ms.mapHeadCell} />
           </div>
-          {d.tlRows.map((row, index) => (
+          {displayRows.map((row, index) => {
+            // The ignored-value rule: the value is never dispatched, so it
+            // is pinned to the level and not settable. A "not supported"
+            // declaration is real state and stays editable.
+            const ignored =
+              (props.valuesInert || (row.key === "off" && props.offValueIgnored)) &&
+              row.value !== NOT_SUPPORTED &&
+              row.value !== "";
+            return (
             <div key={`${row.key}-${index}`} style={ms.mapRow}>
               <MsSelect
                 style={ms.tlSelect}
@@ -1577,17 +1705,30 @@ function ModelDetail(props: {
               <MsSelect
                 style={ms.tlSelect}
                 ariaLabel={t(props.locale, "ariaAcceptedLevel", { level: row.key, id: props.id })}
-                value={row.value}
-                disabled={disabled}
+                value={ignored ? row.key : row.value}
+                disabled={disabled || ignored}
                 onChange={(value) => props.onTl(index, "value", value)}
               >
-                <option value="">{t(props.locale, "notSupported")}</option>
-                {EFFORTS.map((level) => (
-                  <option key={level} value={level}>
-                    {level}
-                  </option>
-                ))}
-              </MsSelect>
+                <option value="" disabled>{t(props.locale, "phChooseAccepted")}</option>
+                {/* "not supported" is an EXPLICIT declaration (null: the
+                    level is removed from the offered set) — distinct from
+                    an unset row, which sits on the disabled placeholder
+                    and is refused by the Apply gate. A committed/discovered
+                    null renders as {@link NOT_SUPPORTED}, so it round-trips
+                    through this option. */}
+                <option value={NOT_SUPPORTED}>{t(props.locale, "notSupported")}</option>
+                {/* The accepted value is a pi-ai thinking level — "off"
+                    INCLUDED (live metadata maps `off: "off"`; pi-ai's off
+                    branch dispatches the map's off value as the off
+                    switch). Offering only the efforts made such a value
+                    render as the first option ("not supported") — the
+                    deepseek-v4.1-flash display bug. */}
+                  {LEVELS.map((level) => (
+                    <option key={level} value={level}>
+                      {level}
+                    </option>
+                  ))}
+                </MsSelect>
               <MsIconButton
                 ariaLabel={t(props.locale, "ariaRemoveRow", { level: row.key, id: props.id })}
                 title={t(props.locale, "titleRemoveRow", { level: row.key })}
@@ -1597,7 +1738,8 @@ function ModelDetail(props: {
                 −
               </MsIconButton>
             </div>
-          ))}
+            );
+          })}
           <div style={ms.mapRow}>
             <MsIconButton
               ariaLabel={t(props.locale, "ariaAddLevelRow", { id: props.id })}
@@ -1635,15 +1777,14 @@ function ModelDetail(props: {
           >
             <option value="">
               {t(props.locale, "effortBuiltInDefault", {
-                level: builtInDefaultLevel(
-                  // Offered = rows with a non-empty value ("not supported"
-                  // rows are null-mapped and not offered — parity with the
-                  // adapter offeredLevels).
-                  d.tlRows.filter((row) => row.value !== "").map((row) => row.key),
-                ),
+                level: builtInDefaultLevel(offered),
               })}
             </option>
-            {LEVELS.map((effort) => (
+            {/* BUG-008 item 4: the OFFERED vocabulary (the session picker's
+                own set — a level the dispatch would clamp away is not
+                offered), plus a committed default that names a level the
+                current map no longer offers (kept visible for correction). */}
+            {selectLevels.map((effort) => (
               <option key={effort} value={effort}>
                 {effort}
               </option>
@@ -1838,6 +1979,18 @@ function ModelRow(props: {
   configDraft: ModelConfigDraft | undefined;
   baseline: ModelConfigBaseline;
   effective: Record<string, unknown> | null;
+  /** Discovery's capability verdicts for the row's wire id (BUG-007;
+   * forwarded to the detail's badges). */
+  imageAdvertised: boolean | null;
+  effortAdvertised: boolean | null;
+  /** The discovered map's key set (BUG-008 item 3; null = no map). */
+  advertisedEffortKeys: readonly string[] | null;
+  /** The inert-values presentation (forwarded to the detail). */
+  valuesInert: boolean;
+  /** Whether the off row's value is ignored (forwarded). */
+  offValueIgnored: boolean;
+  /** The runtime default map rows (forwarded; shown unoverridden). */
+  defaultRows: TlRow[];
   defaultEffort: string;
   onName: (name: string) => void;
   onId: (id: string) => void;
@@ -1846,6 +1999,7 @@ function ModelRow(props: {
   onToggleDetail: () => void;
   onConfigPatch: (patch: ConfigPatch) => void;
   onReasoning: (on: boolean) => void;
+  onMapOverride: (on: boolean) => void;
   onTl: (index: number, field: "key" | "value", value: string) => void;
   onTlAdd: () => void;
   onTlRemove: (index: number) => void;
@@ -1912,11 +2066,18 @@ function ModelRow(props: {
           draft={props.configDraft}
           baseline={props.baseline}
           effective={props.effective}
+          imageAdvertised={props.imageAdvertised}
+          effortAdvertised={props.effortAdvertised}
+          advertisedEffortKeys={props.advertisedEffortKeys}
+          valuesInert={props.valuesInert}
+          offValueIgnored={props.offValueIgnored}
+          defaultRows={props.defaultRows}
           defaultEffort={props.defaultEffort}
           resetPending={props.resetPending}
           saving={props.saving}
           onPatch={props.onConfigPatch}
           onReasoning={props.onReasoning}
+          onMapOverride={props.onMapOverride}
           onDefaultEffort={props.onDefaultEffort}
           onTl={props.onTl}
           onTlAdd={props.onTlAdd}
@@ -1982,6 +2143,58 @@ function StatusDot({ state, locale }: { state: StatusDotState; locale: LocaleId 
       style={{ display: "inline-flex", flex: "none" }}
     >
       <span style={{ ...ms.dot, background: color }} />
+      {pos !== null && (
+        <span
+          aria-hidden="true"
+          style={{
+            ...ms.tooltip,
+            left: pos.left,
+            top: pos.top,
+            transform: "translateX(-50%)",
+          }}
+        >
+          {text}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
+ * The capability warn badge (BUG-007): a bare yellow triangle rendered
+ * next to a capability checkbox that is ENABLED while the provider's
+ * discovery explicitly reports the capability ABSENT (`capabilityAdvertised`
+ * → `false`). No text of its own — the explanation rides the hover AND
+ * keyboard-focus tooltip (the StatusDot mechanics — the dsh Tooltip
+ * primitive's plate, fixed-positioned below the badge so it escapes the
+ * dialog's scroll clipping) and the badge's aria-label. NEVER rendered for
+ * an unknown endpoint (`null`) — a bare server's override is the only
+ * capability path, and the badge fires only on an explicit "no".
+ *
+ * The badge sits inside the checkbox's `<label>`, so a plain click would
+ * activate the checkbox (the label's default behavior) — click is
+ * prevented; the badge is hover/focus-only surface. Focusable + labelled
+ * so keyboard users reach the explanation without the tooltip.
+ */
+function WarnBadge({ text }: { text: string }) {
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const show = (el: Element): void => {
+    const rect = el.getBoundingClientRect();
+    setPos({ left: rect.left + rect.width / 2, top: rect.bottom + 8 });
+  };
+  return (
+    <span
+      role="img"
+      aria-label={text}
+      tabIndex={0}
+      onMouseEnter={(e) => show(e.currentTarget)}
+      onMouseLeave={() => setPos(null)}
+      onFocus={(e) => show(e.currentTarget)}
+      onBlur={() => setPos(null)}
+      onClick={(e) => e.preventDefault()}
+      style={{ display: "inline-flex", flex: "none" }}
+    >
+      <span style={ms.warnBadge} />
       {pos !== null && (
         <span
           aria-hidden="true"
@@ -2820,6 +3033,11 @@ export function apply(ctx: ClientContext): void {
       return isPlainObject(meta) ? meta : null;
     };
 
+    /** The runtime DEFAULT effort-map rows (discovered, else preset) — what
+     * the card displays while "Override effort map" is unchecked. */
+    const defaultRowsOf = (routeName: string, wireId: string): TlRow[] =>
+      defaultTlRows(discoveredOf(routeName, wireId), matchPreset(wireId) ?? null);
+
     /** The row's COMMITTED tier-1 entry (the dirty baseline, the
      * merge base, the preserved line): an explicit route's committed
      * entry (by the row's name — the card opened on the committed list;
@@ -2849,18 +3067,20 @@ export function apply(ctx: ClientContext): void {
     };
 
     /**
-     * The detail's baseline: the EFFECTIVE (committed ∪ discovered)
-     * values — for each exposed field the committed (tier-1) value wins;
-     * when absent, the DISCOVERED value from that wire id's
-     * `discoveredCanonical` (the qwen3.8 fix: a discovered
-     * `thinkingLevelMap` renders the Reasoning-effort capability ON + its
-     * map rows with NO committed override). The DISCOVERY seed is
-     * DISPLAY-ONLY: it is the first-edit SEED of the draft (so an
-     * unedited discovery-seeded field reads clean) and the COMMIT merge
-     * keys on the committed baseline only (an untouched detail commits
-     * nothing; a discovery value is never written as a user override).
-     * A level key outside the known vocabulary is coerced to "off" (the
-     * selects cannot offer it — the discipline the retired form applied).
+     * The detail's baseline: the EFFECTIVE (committed ∪ discovered ∪
+     * preset) values — for each exposed field the highest tier supplying
+     * a value wins, mirroring the resolver's order (user > discovery >
+     * preset > default; BUG-008 item 5 — the preset is the capability
+     * carrier for undescribed servers, so the card must show what the
+     * dispatch resolves). The pure fold lives in curation
+     * ({@link effectiveConfigBaseline}); the DISCOVERY/PRESET seeds are
+     * DISPLAY-ONLY: they are the first-edit SEED of the draft (so an
+     * unedited runtime-tier-seeded field reads clean) and the COMMIT
+     * merge keys on the committed baseline (the effective-snapshot
+     * commit materializes whatever the tiers currently resolve — the
+     * J4 discipline). A level key outside the known vocabulary is
+     * coerced to "off" (the selects cannot offer it — the discipline
+     * the retired form applied).
      */
     const effectiveBaselineOf = (
       routeName: string,
@@ -2868,55 +3088,10 @@ export function apply(ctx: ClientContext): void {
       committed: Record<string, unknown> | null,
     ): ModelConfigBaseline => {
       const discovered = discoveredOf(routeName, wireId);
-      const tokenOf = (key: "contextWindow" | "maxTokens"): string => {
-        const c = committed !== null ? committed[key] : undefined;
-        if (typeof c === "number") return String(c);
-        const d = discovered !== null ? discovered[key] : undefined;
-        return typeof d === "number" ? String(d) : "";
-      };
-      const rowsOf = (map: Record<string, unknown>): TlRow[] =>
-        Object.entries(map).map(([key, value]) => ({
-          key: (LEVELS as readonly string[]).includes(key) ? key : "off",
-          value: typeof value === "string" && value.length > 0 ? value : "",
-        }));
-      const cMap = committed !== null ? committed.thinkingLevelMap : undefined;
-      let nothink = false;
-      let tlRows: TlRow[] = [];
-      if (cMap === NO_THINKING_LEVELS) {
-        nothink = true;
-      } else if (isPlainObject(cMap) && Object.keys(cMap).length > 0) {
-        tlRows = rowsOf(cMap);
-      } else {
-        const dMap = discovered !== null ? discovered.thinkingLevelMap : undefined;
-        if (dMap === NO_THINKING_LEVELS) nothink = true; // defensive: discovery sends maps, not the sentinel
-        else if (isPlainObject(dMap) && Object.keys(dMap).length > 0) tlRows = rowsOf(dMap);
-      }
-      const inputOf = (): boolean => {
-        const c = committed !== null ? committed.input : undefined;
-        if (Array.isArray(c)) return (c as readonly unknown[]).includes("image");
-        const d = discovered !== null ? discovered.input : undefined;
-        return Array.isArray(d) && (d as readonly unknown[]).includes("image");
-      };
-      const effortOf = (): boolean => {
-        const c =
-          committed !== null && isPlainObject(committed.compat)
-            ? committed.compat.supportsReasoningEffort
-            : undefined;
-        if (typeof c === "boolean") return c;
-        const d =
-          discovered !== null && isPlainObject(discovered.compat)
-            ? discovered.compat.supportsReasoningEffort
-            : undefined;
-        return d === true;
-      };
-      return {
-        contextWindow: tokenOf("contextWindow"),
-        maxTokens: tokenOf("maxTokens"),
-        nothink,
-        tlRows,
-        imageInput: inputOf(),
-        reasoningEffort: effortOf(),
-      };
+      const preset = matchPreset(wireId) ?? null;
+      // The pure fold normalizes ignored accepted values (identity spelling)
+      // and derives the map-override default from the committed entry.
+      return effectiveConfigBaseline(committed, discovered, preset);
     };
 
     /** The row's DISPLAYED config state: the draft (once created)
@@ -2957,6 +3132,7 @@ export function apply(ctx: ClientContext): void {
               tlRows: [] as TlRow[],
               imageInput: false,
               reasoningEffort: false,
+              mapOverride: false,
             }
           : effectiveBaselineOf(c.identity, row.id, committedSourceOf(c, route, row));
       return { ...base, base };
@@ -2976,14 +3152,12 @@ export function apply(ctx: ClientContext): void {
     /** The detail's "Reasoning effort" checkbox (the capability
      * unification): ON = the model HAS a reasoning-effort dimension (the
      * effective `thinkingLevelMap` non-empty), OFF = the nothink sentinel
-     * (`thinkingLevelMap: "none"` — the old verbose nothink checkbox is
-     * gone; it is "Reasoning effort" off). Checking lifts the sentinel;
-     * checking while no row exists seeds the first row (the map's
-     * starter, so the dimension has at least one level); unchecking
-     * writes the sentinel (the rows stay held, re-shown by re-checking).
-     * The field commits through the draft like any other (an edited
-     * discovery-seeded map writes an EXPLICIT override for that field —
-     * never the discovery's values wholesale). */
+     * (`thinkingLevelMap: "none"`). Checking lifts the sentinel and lets the
+     * RUNTIME map speak (discovery / preset) — the map editor stays hidden
+     * unless "Override effort map" is on (BUG-008 follow-up 3). When no
+     * runtime map exists at all, the check itself defines the map (the
+     * shape-aware starter, an explicit override). Unchecking writes the
+     * sentinel (the rows stay held, re-shown by re-checking). */
     const cardReasoningToggle = (rowKey: string, on: boolean): void => {
       const c = card;
       if (c === null) return;
@@ -2992,23 +3166,59 @@ export function apply(ctx: ClientContext): void {
       const entries = c.entries !== null ? c.entries : fullCatalogUniverse(c.identity, route);
       const row = entries[rowKeysFor(c, entries).indexOf(rowKey)];
       if (row === undefined) return;
-      const d = displayedConfigOf(c, route, row, rowKey);
-      if (on) {
-        if (d.tlRows.length === 0) {
-          // No rows: lifting the sentinel (if set) alone would leave the
-          // capability OFF again (rows empty) — seed the starter row in
-          // the same move so the checkbox stays ON.
-          cardModelConfigPatch(rowKey, { nothink: false });
-          cardModelTlAdd(rowKey);
-        } else if (d.nothink) {
-          // Lifting the sentinel re-shows the rows the OFF toggle held.
-          cardModelConfigPatch(rowKey, { nothink: false });
-        }
-        // already ON with rows: nothing to do
-      } else {
-        if (d.nothink) return; // already OFF
+      if (!on) {
         cardModelConfigPatch(rowKey, { nothink: true });
+        return;
       }
+      const committed = committedSourceOf(c, route, row);
+      const discovered = discoveredOf(c.identity, row.id);
+      const preset = matchPreset(row.id) ?? null;
+      const compat = effectiveCompat(committed, discovered, preset);
+      const defRows = normalizeIgnoredRowValues(defaultTlRows(discovered, preset), compat);
+      const draft = c.configDrafts[rowKey];
+      const override = draft?.mapOverride ?? effectiveBaselineOf(c.identity, row.id, committed).mapOverride;
+      const rows = override ? draft?.tlRows ?? [] : defRows;
+      if (rows.length > 0) {
+        cardModelConfigPatch(rowKey, { nothink: false });
+      } else if (defRows.length > 0) {
+        // An owned map was emptied while off — re-seed it from the runtime
+        // default so the capability comes back ON.
+        cardModelConfigPatch(rowKey, { nothink: false, tlRows: defRows });
+      } else {
+        // No runtime map anywhere: the check defines one (an override).
+        cardModelConfigPatch(rowKey, {
+          nothink: false,
+          mapOverride: true,
+          tlRows: normalizeIgnoredRowValues(seedTlRows(discovered, preset, compat), compat),
+        });
+      }
+    };
+
+    /** The "Override effort map" checkbox: reveals the map editor (seeding
+     * it from the runtime default when the draft holds no rows) and, when
+     * unchecked, releases the map at commit (the runtime tiers supply it
+     * again). */
+    const cardMapOverride = (rowKey: string, on: boolean): void => {
+      const c = card;
+      if (c === null) return;
+      const route = routesOf(snapshot.value).find((r) => r.name === c.identity);
+      if (route === undefined) return;
+      const entries = c.entries !== null ? c.entries : fullCatalogUniverse(c.identity, route);
+      const row = entries[rowKeysFor(c, entries).indexOf(rowKey)];
+      if (row === undefined) return;
+      if (!on) {
+        cardModelConfigPatch(rowKey, { mapOverride: false });
+        return;
+      }
+      const discovered = discoveredOf(c.identity, row.id);
+      const preset = matchPreset(row.id) ?? null;
+      const compat = effectiveCompat(committedSourceOf(c, route, row), discovered, preset);
+      const defRows = normalizeIgnoredRowValues(defaultTlRows(discovered, preset), compat);
+      const patch: ConfigPatch = { mapOverride: true };
+      if ((c.configDrafts[rowKey]?.tlRows.length ?? 0) === 0 && defRows.length > 0) {
+        patch.tlRows = defRows;
+      }
+      cardModelConfigPatch(rowKey, patch);
     };
 
     /** The detail's reasoning-effort map row editor (the retired
@@ -3027,6 +3237,14 @@ export function apply(ctx: ClientContext): void {
       const row = entries[rowKeysFor(card, entries).indexOf(rowKey)];
       if (row === undefined) return;
       const baseRows = displayedConfigOf(card, route, row, rowKey).tlRows;
+      // The wire shape's value-dispatch facts: a row whose value is ignored
+      // is pinned to the level (display + commit) — never a misleading
+      // accepted-value edit.
+      const compat = effectiveCompat(
+        committedSourceOf(card, route, row),
+        discoveredOf(card.identity, row.id),
+        matchPreset(row.id) ?? null,
+      );
       if (field === "key") {
         const taken = baseRows.some((row2, i) => i !== index && row2.key === value);
         if (taken) {
@@ -3037,13 +3255,43 @@ export function apply(ctx: ClientContext): void {
       setCard((c) => {
         if (c === null) return c;
         const draft = configDraftOf(c, rowKey);
-        const tlRows = draft.tlRows.map((row2, i) => (i === index ? { ...row2, [field]: value } : row2));
+        const tlRows = draft.tlRows.map((row2, i) => {
+          if (i !== index) return row2;
+          const patched = { ...row2, [field]: value };
+          // A key edit into an ignored-value level pins the value to the
+          // level itself ("off → off"); a not-supported / unset declaration
+          // is left alone (real state, not a dispatched value).
+          if (
+            field === "key" &&
+            rowValueIgnored(compat, value) &&
+            patched.value !== NOT_SUPPORTED &&
+            patched.value !== ""
+          ) {
+            return { ...patched, value };
+          }
+          return patched;
+        });
         return { ...c, configDrafts: { ...c.configDrafts, [rowKey]: { ...draft, tlRows } } };
       });
       if (formError !== null) setFormError(null);
     };
 
     const cardModelTlAdd = (rowKey: string): void => {
+      if (card === null) return;
+      const route = routesOf(snapshot.value).find((r) => r.name === card.identity);
+      if (route === undefined) return;
+      const entries = card.entries !== null ? card.entries : fullCatalogUniverse(card.identity, route);
+      const row = entries[rowKeysFor(card, entries).indexOf(rowKey)];
+      const pinned =
+        row !== undefined &&
+        rowValueIgnored(
+          effectiveCompat(
+            committedSourceOf(card, route, row),
+            discoveredOf(card.identity, row.id),
+            matchPreset(row.id) ?? null,
+          ),
+          "off",
+        );
       setCard((c) => {
         if (c === null) return c;
         const draft = configDraftOf(c, rowKey);
@@ -3051,7 +3299,10 @@ export function apply(ctx: ClientContext): void {
           ...c,
           configDrafts: {
             ...c.configDrafts,
-            [rowKey]: { ...draft, tlRows: [...draft.tlRows, { key: "off", value: "" }] },
+            [rowKey]: {
+              ...draft,
+              tlRows: [...draft.tlRows, pinned ? { key: "off", value: "off" } : { key: "off", value: "" }],
+            },
           },
         };
       });
@@ -3063,11 +3314,16 @@ export function apply(ctx: ClientContext): void {
         if (c === null) return c;
         const existing = c.configDrafts[rowKey];
         if (existing === undefined) return c; // nothing to remove without a draft
+        const tlRows = existing.tlRows.filter((_, i) => i !== index);
         return {
           ...c,
           configDrafts: {
             ...c.configDrafts,
-            [rowKey]: { ...existing, tlRows: existing.tlRows.filter((_, i) => i !== index) },
+            // Removing the LAST level leaves no dimension: the capability
+            // turns OFF explicitly (the sentinel) — otherwise the commit
+            // would release the map and the runtime default would quietly
+            // re-enable levels the user just removed.
+            [rowKey]: { ...existing, tlRows, ...(tlRows.length === 0 ? { nothink: true } : {}) },
           },
         };
       });
@@ -3195,6 +3451,23 @@ export function apply(ctx: ClientContext): void {
             return;
           }
           seen.add(row.key);
+        }
+        // BUG-008 gates (the draft commits a MAP only while the capability
+        // is ON): (1) a blank accepted value is not an "unset" placeholder —
+        // it would commit as `null`, the "not supported" declaration (the
+        // starter-row trap: an untouched seed silently removed levels);
+        // (2) an offered set of zero serves nothing — the checkbox claims a
+        // dimension the picker cannot express. Offered set ONE stays legal
+        // (the deliberate always-thinking map) and badges instead.
+        if (!d.nothink && d.tlRows.length > 0) {
+          if (d.tlRows.some((row) => row.value === "")) {
+            setFormError(t(locale, "errTlUnsetValue", { id: displayOf(rowKey) }));
+            return;
+          }
+          if (offeredKeysOf(d.tlRows).length === 0) {
+            setFormError(t(locale, "errTlNoSelectableLevel", { id: displayOf(rowKey) }));
+            return;
+          }
         }
       }
       // The model rows join this single commit. Resolve the
@@ -3745,6 +4018,26 @@ export function apply(ctx: ClientContext): void {
                                     // line — never the draft, never the
                                     // discovery).
                                     const committed = committedSourceOf(card, route, row);
+                                    // The capability verdicts for the row's
+                                    // wire id (BUG-007) — display-only, from
+                                    // the discovery tier alone.
+                                    const advertisedMeta = discoveredOf(route.name, row.id);
+                                    const advertised = capabilityAdvertised(advertisedMeta);
+                                    const advertisedEffortKeys =
+                                      advertisedMeta !== null && isPlainObject(advertisedMeta.thinkingLevelMap)
+                                        ? Object.keys(advertisedMeta.thinkingLevelMap)
+                                        : null;
+                                    // The wire shape's value-dispatch facts
+                                    // (BUG-008 follow-ups): fully inert →
+                                    // every accepted value pinned; an
+                                    // omitWhenOff map → only `off` pinned.
+                                    const compat = effectiveCompat(
+                                      committed,
+                                      advertisedMeta,
+                                      matchPreset(row.id) ?? null,
+                                    );
+                                    const valuesInert = mapValuesInert(compat);
+                                    const offValueIgnored = offValueInert(compat);
                                     // The "preserved from the profile's patch
                                     // entry" line source — the committed entry
                                     // MINUS the identity fields (name / id /
@@ -3777,6 +4070,15 @@ export function apply(ctx: ClientContext): void {
                                         configDraft={card.configDrafts[rowKey]}
                                         baseline={effectiveBaselineOf(route.name, row.id, committed)}
                                         effective={effective}
+                                        imageAdvertised={advertised.image}
+                                        effortAdvertised={advertised.effort}
+                                        advertisedEffortKeys={advertisedEffortKeys}
+                                        valuesInert={valuesInert}
+                                        offValueIgnored={offValueIgnored}
+                                        defaultRows={normalizeIgnoredRowValues(
+                                          defaultRowsOf(route.name, row.id),
+                                          compat,
+                                        )}
                                         defaultEffort={typeof row.defaultEffort === "string" ? row.defaultEffort : ""}
                                         onName={(name) => cardModelNamePatch(rowKey, name)}
                                         onId={(id) => cardModelIdPatch(rowKey, id)}
@@ -3785,6 +4087,7 @@ export function apply(ctx: ClientContext): void {
                                         onToggleDetail={() => cardToggleDetail(rowKey)}
                                         onConfigPatch={(patch) => cardModelConfigPatch(rowKey, patch)}
                                         onReasoning={(on) => cardReasoningToggle(rowKey, on)}
+                                        onMapOverride={(on) => cardMapOverride(rowKey, on)}
                                         onTl={(index2, field, value) => cardModelTl(rowKey, index2, field, value)}
                                         onTlAdd={() => cardModelTlAdd(rowKey)}
                                         onTlRemove={(index2) => cardModelTlRemove(rowKey, index2)}

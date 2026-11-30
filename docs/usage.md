@@ -85,12 +85,31 @@ written:
 - **Reasoning effort** — declares the model has a thinking dimension.
   **Unchecked is the "nothink" sentinel**, not just "off" (below).
 - **Thinking level map** — one row per selectable level: the level the UI
-  offers (left) and the value the model actually accepts (right). Add or
-  remove rows to match what the template takes. A wrong entry here is the
-  main way to break a model: templates either raise on an unlisted value
-  (mid-turn 400) or silently ignore it (your "effort" setting does nothing).
+  offers (left) and the value the model actually accepts (right). The
+  editor is hidden behind the **Override effort map** checkbox (below) and
+  seeded from the runtime default map when you opt in. A wrong entry here
+  is the main way to break a model: templates either raise on an unlisted
+  value (mid-turn 400) or silently ignore it (your "effort" setting does
+  nothing). The runtime default map is collapsed to the closest
+  correspondence (one UI level per distinct model value), so the session
+  effort menu never offers duplicate-behavior choices.
 - **Default effort** — the level used when the agent doesn't pick one. An
   effort the model doesn't offer is refused, never silently clamped.
+
+**The effort map is an opt-in.** The map editor is hidden by default — the
+runtime default map (discovered from the server, else the preset) supplies
+the levels, and most users never need to touch it. The **Override effort
+map** checkbox (shown only while Reasoning effort is checked) reveals the
+editor, seeded from that default map; unchecking it releases the field at
+commit, so the runtime tiers keep supplying a fresh map instead of a stale
+snapshot. Rows whose accepted value the wire ignores — e.g. `off` under
+templates that omit the effort kwarg when off — are pinned to their level
+(`off → off`) and not settable. The default map is also collapsed to the
+closest correspondence: one UI level per distinct model value (the level
+that spells the model value, when the map carries it), so the session effort
+menu offers no duplicate-behavior choices — and the editor's seed is that
+same collapsed map, with the full level vocabulary still available for
+filling in the rest.
 
 The deep template-contract fields (`compat`: `thinkingFormat`, the
 `chatTemplateKwargs` `$var` bindings) are deliberately **not** in the UI:
