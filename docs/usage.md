@@ -135,8 +135,7 @@ model is still a reasoning model, you've just given it a way to think less.
 
 ## Images
 
-When a model declares **Image input**, two things work that stock dsh custom
-providers cannot:
+When a model declares **Image input**, two things follow:
 
 - The agent's `read_image` tool passes its capability gate on that model, so
   image tool results reach the wire.

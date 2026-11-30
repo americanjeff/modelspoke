@@ -6,9 +6,13 @@
 English | [中文](README.zh.md)
 
 A plugin for DeepSeek Harness for managing connections to local, OpenAI-compatible model servers.
-It is an improved replacement for the stock dsh custom provider setup: it discovers your servers and
-models instead of requiring hand-written provider blocks and per-model fields, and provides the
-capabilities the stock setup lacks.
+The stock dsh custom-provider setup covers the basics — a setup form, model-list discovery, and
+per-model fields for context window, max output tokens, image input, and reasoning effort. What it
+doesn't read from the server is the capability data behind those fields: its fetch parses the
+generic listing shapes only, and local servers publish theirs in server-specific forms —
+llama-swap's capability blocks, Ollama's API extensions, llama.cpp `/props`, LM Studio's
+enumerated effort list. Modelspoke reads those, fills the rest from bundled presets, and keeps
+the result editable in a settings card or the config file.
 
 ## Features
 
@@ -26,15 +30,15 @@ Setup is easy to use and covers all the day-to-day fields (the deep template-con
 
 **Reasoning effort levels**
 
-dsh custom provider functionality doesn't afford any way to set reasoning effort. Modelspoke can discover the supported effort levels and allows customizing the map from the UI effort setting to the model supported setting. The map is hidden by default behind an **Override effort map** checkbox — the runtime default map (discovered from the server, else the preset) supplies the levels, and checking the box reveals the editor seeded from it; rows the wire ignores are pinned to their level (`off → off`). The runtime default map is also **collapsed to the closest correspondence**: the session effort menu offers one UI level per distinct model value (the level that spells the model value, when the map carries it), so duplicate-behavior choices never appear — and the editor's seed is that same collapsed map, with the full level vocabulary still available for filling in the rest.
+The stock setup lets you declare reasoning levels by hand, one model at a time. Modelspoke can discover the supported effort levels from the server — LM Studio's enumerated per-model list, llama.cpp's chat-template probe, Ollama's capability flags, llama-swap's authored metadata — and allows customizing the map from the UI effort setting to the model supported setting. The map is hidden by default behind an **Override effort map** checkbox — the runtime default map (discovered from the server, else the preset) supplies the levels, and checking the box reveals the editor seeded from it; rows the wire ignores are pinned to their level (`off → off`). The runtime default map is also **collapsed to the closest correspondence**: the session effort menu offers one UI level per distinct model value (the level that spells the model value, when the map carries it), so duplicate-behavior choices never appear — and the editor's seed is that same collapsed map, with the full level vocabulary still available for filling in the rest.
 
 **Image input**
 
-Models with multimodal capabilities are great but if you add them via the dsh custom provider setup that functionality is not available. Modelspoke can discover image input capability or allow you to specify it. dsh 0.1.5 renders the `read_image` tool's inline results in session chat natively — modelspoke's role is surfacing which models accept images at all.
+The model list the stock setup fetches carries no modality information, so image input is another field to know and set by hand. Modelspoke can discover image input capability or allow you to specify it. dsh renders the `read_image` tool's inline results in session chat natively — modelspoke's role is surfacing which models accept images at all.
 
 ## Installation & setup
 
-Prerequisite: dsh **0.1.7** (verified against 0.1.7-rc.1) with the
+Prerequisite: dsh **0.1.7** or newer (e2e-verified against the 0.2.1 line) with the
 `dsh plugin` command.
 
 1. **Install:** dsh installs plugins with a tool called pnpm. If you don't
